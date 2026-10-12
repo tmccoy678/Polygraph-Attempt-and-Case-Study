@@ -18,6 +18,14 @@ test('eye position uses a consistent image axis and omits closed eyes',()=>{
   assert.equal(m.irisX,.125);assert.equal(m.irisY,0);
   assert.equal(measureFace(p,{eyeBlinkLeft:.9,eyeBlinkRight:.9},1000,500).irisX,undefined);
 });
+
+test('lip components preserve bilateral differences and missing model inputs',()=>{
+  const points=Array.from({length:478},()=>({x:.5,y:.5}));
+  const m=measureFace(points,{mouthUpperUpLeft:.2,mouthUpperUpRight:.8,mouthFrownLeft:.4,mouthPucker:.6},640,480);
+  assert.equal(m.upperLipRaise,.5);assert.equal(m.upperLipRaiseLeft,.2);assert.equal(m.upperLipRaiseRight,.8);
+  assert.equal(m.lipCornerDownLeft,.4);assert.equal(m.lipCornerDown,undefined);assert.equal(m.lipCornerDownRight,undefined);
+  assert.equal(m.lipPucker,.6);
+});
 test('closure events retain duration and terminate on missing coverage',async()=>{
   const {ClosureEvents}=await import('../static/measurements.mjs');
   const events=new ClosureEvents();

@@ -99,6 +99,26 @@ async function post(url,body) {
   const data=await response.json();assert.equal(response.ok,true,JSON.stringify(data));return data;
 }
 
+test('compact recording settings keep video and live traces visible together while recording',async()=>{
+  await page(async tab=>{
+    await tab.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+    assert.equal(await tab.evaluate("document.querySelector('#recordingSettings')?.open"),false);
+    await tab.evaluate("document.querySelector('#recordingSettings summary').click()");
+    assert.equal(await tab.evaluate("document.querySelector('#recordAudio').getBoundingClientRect().height>0"),true);
+    await tab.evaluate("document.querySelector('#recordingSettings summary').click()");
+    await prepare(tab);
+    await tab.evaluate("document.querySelector('#start').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#liveBadge').classList.contains('hidden')"),'Recording missing');
+    for(const [width,height] of [[1280,800],[1043,617]]) {
+      await tab.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+      const visible=await tab.evaluate(`['cameraStage','liveChart','stop'].every(id=>{const r=document.getElementById(id).getBoundingClientRect();return r.width>0&&r.top>=0&&r.bottom<=innerHeight;})`);
+      assert.equal(visible,true,`Video, live chart, and Stop must fit together at ${width} × ${height}`);
+    }
+    await tab.evaluate("document.querySelector('#stop').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Recording did not save');
+  });
+});
+
 test('microphone can be enabled after camera preparation and is audible in the saved clip',async()=>{
   await page(async tab=>{
     await prepare(tab);
@@ -151,6 +171,63 @@ test('Watch sample count follows the clock correction shown in the timeline',asy
     await until(async()=>{const data=await(await fetch(`${base}/api/sessions/${session.id}`)).json();return data.session.heartOffsetSeconds===90;},'Clock correction did not save');
     await delay(100);
     assert.match(await tab.evaluate("document.querySelector('#heartImportStatus').textContent"),/^4 samples during the recording/);
+  });
+});
+
+test('saved segment labels validate ratings, preserve source data, and clear deleted baselines',async()=>{
+  const started=Date.now(),s=await post('/api/sessions',{mode:'check',name:'Annotation API check'});
+  const frames=Array.from({length:30},(_,i)=>({t:started+i*100,face:true,lipGap:.1}));
+  await post(`/api/sessions/${s.id}/finish`,{started,ended:started+3000,frames,trials:[],complete:true});
+  const path=`/api/sessions/${s.id}/segments`;
+  const baseResult=await post(path,{start:started,end:started+1000,label:'baseline',context:'speaking'});
+  const baseline=baseResult.session.segments[0].id;
+  const result=await post(path,{start:started+1500,end:started+2500,label:'truth',context:'speaking',baselineId:baseline,valence:7,arousal:3});
+  const segment=result.session.segments[1];
+  assert.equal(segment.source,'participant');assert.equal(segment.valence,7);
+  assert.deepEqual(result.session.frames,frames);
+  assert.equal(result.analysis.segments[1].values.lipGap.baselineDelta,0);
+  for(const invalid of [{...segment,arousal:10},{...segment,valence:true},{...segment,end:started+4000}]){
+    const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','X-Signal-Token':token},body:JSON.stringify(invalid)});
+    assert.equal(response.status,400,'Invalid annotation must be rejected');
+  }
+  const updated=await post(path,{...segment,label:'false',valence:null});
+  assert.equal(updated.session.segments.length,2);assert.equal(updated.session.segments[1].label,'false');
+  assert.equal(updated.session.segments[1].valence,null);
+  const deleted=await post(path,{id:baseline,remove:true});
+  assert.equal(deleted.session.segments.length,1);assert.equal(deleted.session.segments[0].baselineId,null);
+  assert.deepEqual(deleted.session.frames,frames);
+});
+
+test('lean review keeps dictation with signals and saves participant annotations through tools',async()=>{
+  const started=Date.now(),s=await post('/api/sessions',{mode:'check',name:'Lean annotated review'});
+  await post(`/api/sessions/${s.id}/finish`,{started,ended:started+3000,frames:Array.from({length:30},(_,i)=>({t:started+i*100,face:true,lipGap:.2})),trials:[],complete:true,transcript:[{start:started+500,end:started+1500,text:'sample spoken phrase',words:[],final:true}]});
+  await page(async tab=>{
+    await tab.evaluate("[...document.querySelectorAll('.session-item')].find(b=>b.textContent.includes('Lean annotated review')).click()");
+    await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Review missing');
+    assert.equal(await tab.evaluate("!!document.querySelector('#reviewTranscript').closest('#timelineCard')"),true);
+    assert.equal(await tab.evaluate("!!document.querySelector('#reviewSummary') || !!document.querySelector('#reviewView .comparison-card')"),false);
+    await tab.evaluate("document.querySelector('#reviewTranscript button').click();document.querySelector('#sessionTools').click()");
+    assert.equal(await tab.evaluate("document.querySelector('#sessionDialog').open"),true);
+    assert.equal(await tab.evaluate("Number(document.querySelector('#segmentStart').value)"),.5);
+    assert.equal(await tab.evaluate("Number(document.querySelector('#segmentEnd').value)"),1.5);
+    await tab.evaluate("document.querySelector('#segmentLabel').value='truth';document.querySelector('#segmentValence').value='7';document.querySelector('#segmentArousal').value='4';document.querySelector('#saveSegment').click()");
+    await until(()=>tab.evaluate("document.querySelector('#segmentStatus').textContent==='Saved locally.'"),'Annotation did not save');
+    const result=await(await fetch(`${base}/api/sessions/${s.id}`)).json();
+    assert.equal(result.session.segments[0].label,'truth');assert.equal(result.session.segments[0].arousal,4);
+    assert.match(await tab.evaluate("document.querySelector('#reviewDetailSummary').textContent"),/Peak 20.0%/);
+    await tab.evaluate("document.querySelector('#closeSessionTools').click()");
+    assert.equal(await tab.evaluate("document.querySelector('#sessionDialog').open"),false);
+  });
+});
+
+test('the default whole-recording segment saves after a fractional-millisecond stop',async()=>{
+  const started=Date.now(),s=await post('/api/sessions',{mode:'check',name:'Fractional stop'});
+  await post(`/api/sessions/${s.id}/finish`,{started,ended:started+3000.7,frames:[],trials:[],complete:true});
+  await page(async tab=>{
+    await tab.evaluate("[...document.querySelectorAll('.session-item')].find(b=>b.textContent.includes('Fractional stop')).click()");
+    await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Review missing');
+    await tab.evaluate("document.querySelector('#sessionTools').click();document.querySelector('#saveSegment').click()");
+    await until(()=>tab.evaluate("document.querySelector('#segmentStatus').textContent==='Saved locally.'"),'Default bounds rejected the actual recording end',2000);
   });
 });
 

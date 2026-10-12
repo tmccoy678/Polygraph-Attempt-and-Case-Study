@@ -197,6 +197,37 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) != 4 or parts[:2] != ['api', 'sessions']:
                 raise ValueError('Unknown request.')
             sid, action = parts[2:]
+            if action == 'segments':
+                body=self.body_json()
+                with LOCK:
+                    s=read_session(sid)
+                    if s['status']=='recording' or not s.get('ended'): raise ValueError('Save the recording before labeling segments.')
+                    segments=s.get('segments',[])
+                    identifier=body.get('id')
+                    if identifier is not None and not any(x['id']==identifier for x in segments): raise ValueError('Segment not found.')
+                    if body.get('remove') is True:
+                        if not identifier: raise ValueError('Choose a segment to remove.')
+                        segments=[x for x in segments if x['id']!=identifier]
+                    else:
+                        start,end=body.get('start'),body.get('end')
+                        if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (start,end))
+                                or not s['started']<=start<end<=s['ended']): raise ValueError('Choose a segment within the recording.')
+                        label=body.get('label','unlabeled');context=body.get('context','unknown')
+                        if label not in ('unlabeled','baseline','truth','false','anticipation','response','recovery'): raise ValueError('Invalid segment label.')
+                        if context not in ('unknown','quiet','speaking','listening','movement'): raise ValueError('Invalid segment context.')
+                        for key in ('valence','arousal'):
+                            value=body.get(key)
+                            if value is not None and (type(value) is not int or not 1<=value<=9): raise ValueError('Ratings must be whole numbers from 1 to 9 or left unrated.')
+                        baseline=body.get('baselineId') or None
+                        if baseline and (label=='baseline' or baseline==identifier or not any(x['id']==baseline and x['label']=='baseline' for x in segments)): raise ValueError('Choose an existing baseline segment.')
+                        if not identifier and len(segments)>=100: raise ValueError('A session can contain up to 100 labeled segments.')
+                        segment={'id':identifier or uuid.uuid4().hex,'start':start,'end':end,'label':label,'context':context,
+                                 'valence':body.get('valence'),'arousal':body.get('arousal'),'baselineId':baseline,'source':'participant'}
+                        segments=[segment if x['id']==identifier else x for x in segments] if identifier else segments+[segment]
+                    baselines={x['id'] for x in segments if x['label']=='baseline'}
+                    s['segments']=[{**x,'baselineId':x.get('baselineId') if x.get('baselineId') in baselines else None} for x in segments]
+                    save_session(s)
+                return self.send_json({'session':s,'analysis':summarize(s)})
             if action == 'video':
                 length = int(self.headers.get('Content-Length', '0'))
                 if not 0 < length <= 32 * 1024**2: raise ValueError('Invalid video chunk size.')

@@ -8,8 +8,13 @@ export function measureFace(points, scores, width, height) {
   const dx=b.x-a.x, dy=b.y-a.y, squared=dx*dx+dy*dy;
   if (squared>1) result.lipGap=round(Math.abs(dx*(bottom.y-top.y)-dy*(bottom.x-top.x))/squared);
   if (Number.isFinite(scores.jawOpen)) result.jaw=scores.jawOpen;
-  const pairs={blink:['eyeBlinkLeft','eyeBlinkRight'],browOuter:['browOuterUpLeft','browOuterUpRight'],browDown:['browDownLeft','browDownRight'],eyeWide:['eyeWideLeft','eyeWideRight'],lidTight:['eyeSquintLeft','eyeSquintRight'],cheek:['cheekSquintLeft','cheekSquintRight'],smile:['mouthSmileLeft','mouthSmileRight'],lipPress:['mouthPressLeft','mouthPressRight'],nose:['noseSneerLeft','noseSneerRight']};
-  for(const [key,names] of Object.entries(pairs)) if(names.every(n=>Number.isFinite(scores[n]))) result[key]=round((scores[names[0]]+scores[names[1]])/2);
+  const pairs={blink:['eyeBlinkLeft','eyeBlinkRight'],browOuter:['browOuterUpLeft','browOuterUpRight'],browDown:['browDownLeft','browDownRight'],eyeWide:['eyeWideLeft','eyeWideRight'],lidTight:['eyeSquintLeft','eyeSquintRight'],cheek:['cheekSquintLeft','cheekSquintRight'],smile:['mouthSmileLeft','mouthSmileRight'],lipPress:['mouthPressLeft','mouthPressRight'],nose:['noseSneerLeft','noseSneerRight'],upperLipRaise:['mouthUpperUpLeft','mouthUpperUpRight'],lipCornerDown:['mouthFrownLeft','mouthFrownRight']};
+  for(const [key,names] of Object.entries(pairs)) {
+    if(Number.isFinite(scores[names[0]]))result[key+'Left']=scores[names[0]];
+    if(Number.isFinite(scores[names[1]]))result[key+'Right']=scores[names[1]];
+    if(names.every(n=>Number.isFinite(scores[n])))result[key]=round((scores[names[0]]+scores[names[1]])/2);
+  }
+  if(Number.isFinite(scores.mouthPucker))result.lipPucker=scores.mouthPucker;
   if(Number.isFinite(scores.browInnerUp))result.brow=round(scores.browInnerUp);
   const eyes=[];
   for(const [a,b,upper,lower,ring,blink,name] of [[33,133,159,145,469,'eyeBlinkRight','Right'],[362,263,386,374,474,'eyeBlinkLeft','Left']]) {

@@ -40,6 +40,44 @@ class ImportTests(unittest.TestCase):
 
 
 class ExperimentTests(unittest.TestCase):
+    def test_segment_statistics_preserve_bilateral_and_uncentered_eye_channels(self):
+        frames=[dict(t=i*100,face=True,upperLipRaiseLeft=.1,upperLipRaiseRight=.7,irisRawX=-.1) for i in range(5)]
+        frames += [dict(t=1000+i*100,face=True,upperLipRaiseLeft=v,upperLipRaiseRight=.7,irisRawX=.2) for i,v in enumerate([.2,.3,.4,.5,.6])]
+        session={'started':0,'ended':2000,'frames':frames,'segments':[
+            dict(id='base',start=0,end=500,label='baseline'),
+            dict(id='answer',start=1000,end=1500,label='response',baselineId='base'),
+        ]}
+        values=summarize(session)['segments'][1]['values']
+        self.assertAlmostEqual(values['upperLipRaiseLeft']['mean'],.4)
+        self.assertEqual(values['upperLipRaiseLeft']['peak'],.6)
+        self.assertEqual(values['upperLipRaiseLeft']['peakOffsetSeconds'],.4)
+        self.assertAlmostEqual(values['upperLipRaiseLeft']['baselineDelta'],.3)
+        self.assertAlmostEqual(values['upperLipRaiseRight']['mean'],.7)
+        self.assertAlmostEqual(values['irisRawX']['baselineDelta'],.3)
+        self.assertEqual(values['lipCornerDownRight']['count'],0)
+        self.assertIsNone(values['lipCornerDownRight']['peak'])
+
+    def test_segment_statistics_use_named_baseline_and_preserve_missing_channels(self):
+        frames=[dict(t=i*100,face=True,lipGap=.1) for i in range(5)]
+        frames += [dict(t=1000+i*100,face=True,lipGap=v,neck=.02) for i,v in enumerate([.2,.3,.4,.5,.6])]
+        session={'started':0,'ended':2000,'frames':frames,'segments':[
+            dict(id='base',start=0,end=500,label='baseline'),
+            dict(id='answer',start=1000,end=1500,label='truth',baselineId='base',valence=7,arousal=3),
+        ]}
+        result=summarize(session)['segments'][1]
+        lip=result['values']['lipGap']
+        self.assertAlmostEqual(lip['mean'],.4);self.assertEqual(lip['peak'],.6)
+        self.assertEqual(lip['peakOffsetSeconds'],.4);self.assertAlmostEqual(lip['baselineDelta'],.3)
+        self.assertEqual(lip['count'],5);self.assertEqual(result['sampleCount'],5)
+        self.assertIsNone(result['values']['upperLipRaise']['mean'])
+        self.assertIsNone(result['values']['neck']['baselineDelta'])
+        self.assertEqual(session['segments'][1]['valence'],7)
+        frames[-1]['face']=False
+        result=summarize(session)['segments'][1]
+        self.assertEqual(result['values']['lipGap']['count'],4)
+        self.assertIsNone(result['values']['lipGap']['baselineDelta'])
+        self.assertEqual(result['values']['neck']['count'],5)
+
     def test_protocol_is_balanced_for_condition_difficulty_and_response(self):
         trials=protocol()
         self.assertEqual(len(trials),16)

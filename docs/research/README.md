@@ -8,6 +8,10 @@ This review asks which inexpensive observable channels can extend the existing M
 
 Animal studies contribute anatomical coding practices and testable hypotheses about time and combinations. Their action meanings and thresholds are not imported into the human pipeline. Neck and acoustic studies used specific acquisition systems and reference assessments; this prototype starts with reviewable regional image change and recorded audio. Pupil diameter and screen gaze remain separate engineering tasks from the iris landmarks already available. These distinctions determine what the app stores and displays, rather than preventing experimentation.
 
+## Psychology of facial movement and affect
+
+The [focused ten-paper synthesis](facial-affect-review.md) and [complementary empirical studies](affect-empirical-evidence.md) cover changing affect, response coherence, expression dynamics and speaking controls. [The implementation spec](../affect-spec.md) maps them to named lip channels, bilateral preservation, participant-reported segment labels/ratings and temporal summaries.
+
 ## Key papers
 
 - [Human, FACS and eye evidence](human-eye-evidence.md): FACS vocabulary; Zhang et al. 2024; Höfling et al. 2020; Bradley et al. 2008; Ye et al. 2024 preprint; MediaPipe model documentation.

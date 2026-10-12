@@ -29,3 +29,9 @@ Taylor wants confident, direct research collaboration and concrete findings, wit
 ## October 12 measurement expansion
 
 Read `docs/measurement-spec.md` and `docs/research/README.md` before adding signals. `measurements.mjs` exposes pixel-space geometry and closure events, `audio.mjs` owns audio level, and `dictation.mjs` and `speech.py` handle local Vosk dictation via ordered PCM blocks. `setup_speech.py` installs the pinned Mac-compatible package and checksum-verified model; `start.py` selects that isolated environment. Do not call an iris ring a pupil boundary. Preserve raw ratios, centered and raw iris coordinates, event gaps, microphone metadata and approximate transcript timing. Animal findings inform measurement design, not human thresholds. The pre-expansion review baseline is `a1c25d453d5d9aa7f00b3e7becfa56431ea3ffa1`.
+
+## October 12 affect research and lean interface
+
+Read `docs/affect-spec.md` and `docs/research/facial-affect-review.md`. Segment annotations are participant supplied; optional valence/arousal are self-reports with no default rating. `POST /api/sessions/:id/segments` creates/updates/deletes annotations while preserving acquisition data. `analysis.summarize` retains full channel summaries, including bilateral/raw iris values and selected-baseline differences. Keep old recordings compatible and missing channels missing. Preserve exact fractional recording endpoints in time controls.
+
+The main interface is video plus signals/detail trace and synchronized dictation. Recording settings are collapsed; Prepare/Record stays exposed. Session tools holds annotations, ratings, metadata, imports and exports. Do not restore the summary tiles, separate Words & Events card, comparison card, or Watch placeholder tile. Current expansion baseline: `e728590`; use Git history and the source specs instead of rebuilding existing capabilities.

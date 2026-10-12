@@ -13,7 +13,17 @@ FEATURES = {
     'lipGap': 'Front lip gap / mouth width', 'browOuter': 'Outer brow raise',
     'browDown': 'Brow lowering', 'eyeWide': 'Eye widening', 'lidTight': 'Lid tightening',
     'cheek': 'Cheek raise', 'lipPress': 'Lip pressing', 'nose': 'Nose wrinkle',
+    'upperLipRaise': 'Upper-lip raise', 'lipCornerDown': 'Lip-corner lowering', 'lipPucker': 'Lip puckering',
 }
+SEGMENT_FEATURES = {**FEATURES, 'neck':'Neck motion', 'headMotion':'Head movement',
+                    'irisX':'Eye direction horizontal', 'irisY':'Eye direction vertical', 'audio':'Microphone level',
+                    'irisRawX':'Uncentered eye direction horizontal', 'irisRawY':'Uncentered eye direction vertical'}
+for key in ('blink','browOuter','browDown','eyeWide','lidTight','cheek','smile','lipPress','nose','upperLipRaise','lipCornerDown'):
+    for side in ('Left','Right'):
+        SEGMENT_FEATURES[key+side] = FEATURES[key]+' · '+side.lower()
+for side in ('Left','Right'):
+    for axis in ('X','Y'):
+        SEGMENT_FEATURES['iris'+side+axis] = side+' iris · '+axis
 
 
 def timestamp(value):
@@ -136,6 +146,38 @@ def trial_features(session):
     return features
 
 
+def segment_summary(frames, segment):
+    window=[f for f in frames if segment['start'] <= f['t'] < segment['end']]
+    values={}
+    for key in SEGMENT_FEATURES:
+        valid=[f for f in window if (key in ('neck','audio','motion') or f.get('face'))
+               and type(f.get(key)) in (int,float) and math.isfinite(f[key])]
+        peak=max(valid,key=lambda f:f[key]) if valid else None
+        values[key]={'mean':average([f[key] for f in valid]), 'peak':peak[key] if peak else None,
+                     'peakOffsetSeconds':(peak['t']-segment['start'])/1000 if peak else None,
+                     'count':len(valid), 'baselineDelta':None}
+    return {**segment,'sampleCount':len(window),'values':values}
+
+
+def summarize_segments(session):
+    frames=session.get('frames',[])
+    rows=[segment_summary(frames,s) for s in session.get('segments',[])]
+    baselines={s['id']:s for s in rows if s['label']=='baseline'}
+    for row in rows:
+        baseline=baselines.get(row.get('baselineId'))
+        if not baseline: continue
+        for key,value in row['values'].items():
+            before=baseline['values'][key]
+            if (min(value['count'],before['count'])>=5
+                    and value['count']/max(1,row['sampleCount'])>=.75
+                    and before['count']/max(1,baseline['sampleCount'])>=.75):
+                value['baselineDelta']=value['mean']-before['mean']
+    start=session.get('started',frames[0]['t'] if frames else 0)
+    end=session.get('ended',frames[-1]['t']+1 if frames else start+1)
+    overview=segment_summary(frames,{'start':start,'end':end}) if start is not None and end is not None else None
+    return rows,overview
+
+
 def summarize(session):
     rows = trial_features(session)
     comparison = []
@@ -149,7 +191,9 @@ def summarize(session):
                            'counts': [len(values['truth']), len(values['false'])]})
     valid = sum(bool(f.get('face')) for f in session.get('frames', []))
     all_frames = len(session.get('frames', []))
+    segments,overview=summarize_segments(session)
     return {'trials': rows, 'comparison': comparison, 'faceCoverage': valid / all_frames if all_frames else 0,
+            'segments':segments,'overview':overview,
             'heartSamples': len(session.get('heartRate', [])), 'completedTrials': len(rows),
             'adherentTrials': sum(r['adhered'] for r in rows),
             'status': 'Descriptive only — no deception classifier has been validated.'}
