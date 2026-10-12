@@ -8,3 +8,4 @@
 .audio-level{display:flex;align-items:center;gap:12px;margin-top:8px;font-size:11px;color:var(--muted)}.audio-level meter{flex:1;height:10px}
 
 .dictation-panel{border-top:1px solid #e4e9df;margin-top:20px}.transcript{display:flex;flex-wrap:wrap;gap:8px;min-height:42px;margin:16px 0;color:#6e7f73;font-size:13px}.phrase{border:1px solid #dce5d8;background:#f2f5ee;border-radius:8px;padding:8px 10px;text-align:left;color:#315548;font:inherit}.phrase.interim{opacity:.7;font-style:italic}.phrase.active{background:#dbe6d1;border-color:#819c70}.event-list{display:flex;gap:12px;flex-wrap:wrap;max-height:140px;overflow:auto}
+.camera-card{align-self:start}.detail-controls input[type=range]{width:140px;min-width:90px;padding:0;margin:0;accent-color:#315d4b}
