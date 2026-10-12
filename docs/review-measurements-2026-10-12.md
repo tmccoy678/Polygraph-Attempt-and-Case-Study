@@ -29,3 +29,16 @@ Chrome for Testing154 exposes local Web Speech but disables component updates by
 ## Practical boundaries
 
 The app captures human facial movement, iris position, regional neck image change, selected audio, transcript and event times. Pupil diameter remains a separate segmentation task. Neck-motion magnitude and audio level are not automatic breath/swallow counts. Actual source recordings and Health data remain outside Git. The source notes contain no asserted IRB approval.
+
+## Live review follow-up
+
+Follow-up baseline: `0405eef`. Taylor reported clipped graph peaks and missing neck motion, and requested a simpler bottom panel.
+
+- Observed: the neck box extended past the bottom of the actual camera image, so region validation returned missing values. Repositioning through the preview restored changing readings (including .112, .007, .004 and .001). The code also gated neck sampling on face detection; this caused separate gaps when the face turned away.
+- Fixed: automatic placement fits available space below the chin; manual placement/resizing stay within the image. A placed region measures independently of the face and retains its outline. Explicit region status distinguishes available measurements from warmup/missing placement.
+- Observed: live lip gaps reached 23.4%, above the detail chart's fixed 20% ceiling. Both detail and gained primary traces now expand their ranges with headroom. The lip detail axis uses percent labels.
+- Fixed: the rolling graph previously relabeled every window 00:00–00:20 while dictation used a different origin. Both now show elapsed preview/recording time. Optional tools collapse into one panel; the live transcript has bounded height and follows new text when already scrolled to the bottom.
+- Verification: all six Python and fifteen JavaScript/browser tests passed. Four new regressions were demonstrated failing before their fixes: edge placement/resizing, neck sampling without a detected face, a 35% lip trace in both charts, and shared live graph/dictation time. Compact and expanded layouts were visually inspected with the synthetic camera fixture.
+- Live performance observation before the update: 31 consecutive face-tracked samples at 15–16 samples/sec; 63 audio-block responses completed in 5–34 ms with none pending at the end. This check observed no dictation request backlog. No additional backend queue work was justified.
+- Final Standards review found one placement/configuration mismatch: starting without a region could create one after recording began. Automatic placement is now preview-only. An additional browser regression first reproduced neck values with null saved placement, then passed after the guard (16 JavaScript/browser checks in total across the full pass and this final targeted check). Final narrow Standards review: closed, no remaining findings. Spec review: no remaining findings.
+- The updated saved-session view was loaded after confirming the camera was off. The actual recording's 41.8% lip peak is now fully visible on a 0–50% detail axis. Saved sample values were not modified.

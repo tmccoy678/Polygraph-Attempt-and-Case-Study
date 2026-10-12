@@ -11,18 +11,31 @@ let token, stream, landmarker, preparing = false, changingAudio = false, showMes
 const audioLevel=new AudioLevel();
 const microphoneConstraints = {echoCancellation:false,noiseSuppression:false,autoGainControl:false};
 function audioConstraints(){return {...microphoneConstraints,...($('audioInput').value?{deviceId:{exact:$('audioInput').value}}:{})};}
-let lastFrameTime = -1, lastDetection = 0, live = [], latest = null, previousPixels = null;
+let lastFrameTime = -1, lastDetection = 0, live = [], latest = null, previousPixels = null, previewStarted = null;
 let currentReview = null, uploadError = null;
 const detailSignals={jaw:'Jaw opening',lipGap:'Front lip gap',irisX:'Eye direction · horizontal',irisY:'Eye direction · vertical',neck:'Neck motion',audio:'Microphone level',brow:'Inner brow raise',browOuter:'Outer brow raise',browDown:'Brow lowering',eyeWide:'Eye widening',lidTight:'Lid tightening',cheek:'Cheek raise',smile:'Lip-corner raise',lipPress:'Lip pressing',nose:'Nose wrinkle',headMotion:'Head movement'};
 const displayGain={lipGap:5,neck:10,headMotion:10};
 let neckRegion=null, eyeCenter=null, closures=new ClosureEvents(), lastNose=null;
 const neckMotion=new NeckMotion();
-const dictation=new LocalDictation({api,clock:()=>running?running.started+performance.now()-running.performanceStart:Date.now(),onstatus:text=>$('dictationStatus').textContent=text,onchange:segments=>{const origin=running?.started??segments[0]?.start;const rows=segments.slice(-8);$('liveTranscript').replaceChildren(...rows.map(s=>{const span=document.createElement('span');span.className=s.final?'phrase':'phrase interim';span.textContent=`${clock((s.start-origin)/1000)}  ${s.text}`;return span;}));}});
+function fitNeckRegion(region){
+  const w=Math.min(1,Math.max(.01,region.w)),h=Math.min(1,Math.max(.01,region.h));
+  return {x:Math.max(0,Math.min(1-w,region.x)),y:Math.max(0,Math.min(1-h,region.y)),w,h};
+}
+const dictation=new LocalDictation({api,clock:()=>running?running.started+performance.now()-running.performanceStart:Date.now(),onstatus:text=>$('dictationStatus').textContent=text,onchange:renderLiveTranscript});
+function renderLiveTranscript(segments){
+  const origin=running?.started??previewStarted,box=$('liveTranscript'),scroll=box.scrollTop;
+  const follow=scroll+box.clientHeight>=box.scrollHeight-16;
+  box.replaceChildren(...segments.slice(-8).map(s=>{
+    const span=document.createElement('span');span.className=s.final?'phrase':'phrase interim';
+    span.textContent=`${clock((s.start-origin)/1000)}  ${s.text}`;return span;
+  }));
+  box.scrollTop=follow?box.scrollHeight:scroll;
+}
 function updateDictation(){const track=stream?.getAudioTracks()[0];if(!$('dictationEnabled').checked||!track){dictation.stop();$('dictationStatus').textContent=track?'Dictation off.':'Enable microphone audio to use dictation.';return;}dictation.start(track);}
 
 for(const id of ['detailSignal','reviewSignal']) for(const [key,label] of Object.entries(detailSignals)) {const option=document.createElement('option');option.value=key;option.textContent=label;$(id).append(option);}
 $('detailSignal').value='lipGap';$('reviewSignal').value='lipGap';
-function detailOptions(key){return key==='lipGap'?{min:0,max:.2,raw:true}:key==='neck'||key==='headMotion'?{min:0,max:.1,raw:true}:key.startsWith('iris')?{min:-.5,max:.5}:key==='audio'?{min:-80,max:0}:{};}
+function detailOptions(key){return key==='lipGap'?{min:0,max:.2,raw:true,percent:true}:key==='neck'||key==='headMotion'?{min:0,max:.1,raw:true}:key.startsWith('iris')?{min:-.5,max:.5}:key==='audio'?{min:-80,max:0}:{};}
 function detailText(key,value){return !Number.isFinite(value)?'—':key==='lipGap'?`${(value*100).toFixed(1)}%`:key==='audio'?`${value.toFixed(0)} dBFS`:value.toFixed(3);}
 function markEvent(){const t=running?running.started+performance.now()-running.performanceStart:Date.now();const e={type:$('eventKind').value,start:t,end:t,source:'manual'};if(running)running.events.push(e);$('eventStatus').textContent=`${$('eventKind').selectedOptions[0].textContent} marked${running?'':' · preview only'}`;}
 
@@ -86,6 +99,7 @@ async function prepareCamera() {
       });
     }
     lastFrameTime = -1; previousPixels = null; live = []; neckMotion.reset(); neckRegion=null; lastNose=null; eyeCenter=null; closures=new ClosureEvents();
+    await dictation.stop();dictation.clear();previewStarted=Date.now();
     $('cameraStage').style.aspectRatio = `${$('preview').videoWidth} / ${$('preview').videoHeight}`;
     show('cameraEmpty', false); show('prepare', false); show('start'); show('cameraOff'); show('trackingBadge');
     $('cameraLabel').textContent = 'PREVIEW · NOT RECORDING'; $('cameraDot').classList.add('on');
@@ -169,13 +183,17 @@ function sample(now) {
       Object.assign(f,measureFace(face,scores,video.videoWidth,video.videoHeight));
       f.landmarks = selectedPoints.map(i => [face[i].x,face[i].y,face[i].z].map(v => Math.round(v*10000)/10000));
       if(Number.isFinite(f.irisX)){f.irisRawX=f.irisX;f.irisRawY=f.irisY;if(eyeCenter){f.irisX-=eyeCenter.x;f.irisY-=eyeCenter.y;}}
-      if(!neckRegion){const w=Math.abs(face[454].x-face[234].x)*.55;neckRegion={x:face[152].x-w/2,y:face[152].y+.015,w,h:w*video.videoWidth/video.videoHeight};$('neckSize').value=w*100;}
+      if(!neckRegion && !running && !finishing){
+        const y=face[152].y+.015,h=Math.min(Math.abs(face[454].x-face[234].x)*.55*video.videoWidth/video.videoHeight,1-y-.005);
+        if(y>=0 && h>=.04){const w=h*video.videoHeight/video.videoWidth;neckRegion=fitNeckRegion({x:face[152].x-w/2,y,w,h});$('neckSize').value=w*100;}
+      }
       if(lastNose && t-lastNose.t<=500)f.headMotion=Math.hypot(face[1].x-lastNose.x,(face[1].y-lastNose.y)*video.videoHeight/video.videoWidth);
       lastNose={...face[1],t};
 
     }
     const motion = imageMotion(cameraFrame); if (motion !== null) f.motion = Math.round(motion*10000)/10000;
-    const neck=neckMotion.sample(cameraFrame,face && $('trackNeck').checked?neckRegion:null,t);if(neck!==null)f.neck=neck;
+    const neck=neckMotion.sample(cameraFrame,$('trackNeck').checked?neckRegion:null,t);if(neck!==null)f.neck=neck;
+    $('neckStatus').textContent=!$('trackNeck').checked?'Neck region off.':!neckRegion?'Bring your neck into view, then click to place the box.':neck===null?'Neck region waiting for a usable frame.':'Neck region placed · measuring';
     const closure=closures.sample(f);if(running && !finishing && closure)running.events.push(closure);
     const level=audioLevel.read();if(level){f.audio=Math.round(level.db*100)/100;$('audioMeter').value=level.rms;$('audioLevel').textContent=`${level.db.toFixed(0)} dBFS`;}else{$('audioMeter').value=0;$('audioLevel').textContent='Off';}
     latest = f; live.push(f); live = live.filter(p => t-p.t < 20000);
@@ -188,8 +206,9 @@ function sample(now) {
     }
     const recent = live.filter(p => t-p.t < 2000);
     $('sampleRate').textContent = `${Math.round(recent.length/Math.min(2,Math.max(.1,(t-(live[0]?.t || t))/1000)))} samples/sec`;
-    plot($('liveChart'), live, t-20000, t, ['blink','jaw','brow','lipGap'],{transcript:dictation.segments});
-    const key=$('detailSignal').value;$('detailScale').textContent=key.startsWith('iris')?'Eye widths from center · image right/down positive':key==='lipGap'?'Raw lip gap / mouth width · 0.02 = 2%':key==='audio'?'Digital level in dBFS':key==='neck'?'Regional image change · click to place; disable when obscured':'Raw movement estimate';$('detailValue').textContent=detailText(key,f[key]);plot($('detailChart'),live,t-20000,t,[key],detailOptions(key));
+    const origin=running?.started??previewStarted,start=Math.max(origin,t-20000);
+    plot($('liveChart'), live, start, t, ['blink','jaw','brow','lipGap'],{origin,transcript:dictation.segments});
+    const key=$('detailSignal').value;$('detailScale').textContent=key.startsWith('iris')?'Eye widths from center · image right/down positive':key==='lipGap'?'Lip gap as a percentage of mouth width':key==='audio'?'Digital level in dBFS':key==='neck'?`Regional image change · ${$('neckStatus').textContent}`:'Raw movement estimate';$('detailValue').textContent=detailText(key,f[key]);plot($('detailChart'),live,start,t,[key],{...detailOptions(key),origin});
   } catch (e) {
     notice(`Face tracking stopped: ${e.message}`, true);
     if (running) finish(false, 'Face tracking error.'); else turnCameraOff();
@@ -199,11 +218,12 @@ function drawFace(points, video) {
   const canvas = $('overlay');
   if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) { canvas.width=video.videoWidth; canvas.height=video.videoHeight; }
   const ctx=canvas.getContext('2d'); ctx.clearRect(0,0,canvas.width,canvas.height);
-  if (!points || !showMesh) return;
-  ctx.fillStyle='rgba(191,230,203,.75)';
-  for (const p of points) { ctx.beginPath(); ctx.arc(p.x*canvas.width,p.y*canvas.height,1.6,0,Math.PI*2); ctx.fill(); }
-  ctx.strokeStyle='#e4bb76';ctx.lineWidth=1.5;
-  for(const start of [469,474]){ctx.beginPath();for(let i=start;i<start+4;i++){const p=points[i];if(i===start)ctx.moveTo(p.x*canvas.width,p.y*canvas.height);else ctx.lineTo(p.x*canvas.width,p.y*canvas.height);}ctx.closePath();ctx.stroke();}
+  if(points && showMesh){
+    ctx.fillStyle='rgba(191,230,203,.75)';
+    for (const p of points) { ctx.beginPath(); ctx.arc(p.x*canvas.width,p.y*canvas.height,1.6,0,Math.PI*2); ctx.fill(); }
+    ctx.strokeStyle='#e4bb76';ctx.lineWidth=1.5;
+    for(const start of [469,474]){ctx.beginPath();for(let i=start;i<start+4;i++){const p=points[i];if(i===start)ctx.moveTo(p.x*canvas.width,p.y*canvas.height);else ctx.lineTo(p.x*canvas.width,p.y*canvas.height);}ctx.closePath();ctx.stroke();}
+  }
   if(neckRegion && $('trackNeck').checked){const r=neckRegion;ctx.setLineDash([6,4]);ctx.strokeStyle='#9cced0';ctx.strokeRect(r.x*canvas.width,r.y*canvas.height,r.w*canvas.width,r.h*canvas.height);ctx.setLineDash([]);}
 
 }
@@ -338,20 +358,32 @@ async function finish(complete=false, notes='') {
 }
 
 function plot(canvas, samples, start, end, keys, options={}) {
+  if(!canvas.clientWidth)return;
   const width=Math.max(300,canvas.clientWidth),height=canvas.clientHeight||160,dpr=window.devicePixelRatio||1;
   canvas.width=width*dpr; canvas.height=height*dpr;
   const ctx=canvas.getContext('2d'); ctx.scale(dpr,dpr); ctx.clearRect(0,0,width,height);
   const left=38,right=14,top=12,bottom=25,w=width-left-right,h=height-top-bottom;
   const values=options.heart?samples.map(s=>s.bpm):[];
-  const min=options.min??(options.heart&&values.length?Math.floor((Math.min(...values)-5)/10)*10:0);
-  const max=options.max??(options.heart&&values.length?Math.ceil((Math.max(...values)+5)/10)*10:options.heart?120:1);
+  let min=options.min??(options.heart&&values.length?Math.floor((Math.min(...values)-5)/10)*10:0);
+  let max=options.max??(options.heart&&values.length?Math.ceil((Math.max(...values)+5)/10)*10:options.heart?120:1);
+  if(!options.heart){
+    const span=max-min,step=span/2;
+    let low=Infinity,high=-Infinity;
+    for(const s of samples)if(s.t>=start && s.t<=end)for(const key of keys)if(Number.isFinite(s[key])){
+      const value=s[key]*(options.raw?1:(displayGain[key]||1));low=Math.min(low,value);high=Math.max(high,value);
+    }
+    if(high>max-span*.1)max=Math.ceil((high+span*.1)/step)*step;
+    if(low<min)min=Math.floor((low-span*.1)/step)*step;
+  }
   const x=t=>left+(t-start)/Math.max(1,end-start)*w, y=v=>top+h-(v-min)/(max-min)*h;
+  const origin=options.origin??start,format=v=>options.heart?String(Math.round(v)):options.percent?`${Math.round(v*100)}%`:v.toFixed(max-min<1?2:1);
+  canvas.setAttribute('aria-label',`${options.heart?'Heart rate':keys.map(k=>detailSignals[k]||(k==='blink'?'Eye closure':k)).join(', ')}. Displayed range ${format(min)} to ${format(max)}. Time ${clock((start-origin)/1000)} to ${clock((end-origin)/1000)}.`);
   ctx.font='10px -apple-system, sans-serif'; ctx.fillStyle='#8c938d'; ctx.strokeStyle='#e9ebe5'; ctx.lineWidth=1;
   for(let i=0;i<4;i++) {
     const val=min+(max-min)*i/3, yy=y(val); ctx.beginPath(); ctx.moveTo(left,yy); ctx.lineTo(width-right,yy);ctx.stroke();
-    ctx.fillText(options.heart?Math.round(val):val.toFixed(1),2,yy+3);
+    ctx.fillText(format(val),2,yy+3);
   }
-  for(let i=0;i<5;i++) ctx.fillText(clock((end-start)*i/4000),left+w*i/4-10,height-5);
+  for(let i=0;i<5;i++) ctx.fillText(clock((start-origin+(end-start)*i/4)/1000),left+w*i/4-10,height-5);
   if(options.trials) for(const t of options.trials) {
     ctx.fillStyle=t.condition==='false'?'rgba(204,148,96,.065)':'rgba(85,127,115,.045)';
     ctx.fillRect(x(t.cue),top,x(t.end)-x(t.cue),h);
@@ -448,12 +480,13 @@ $('applyOffset').addEventListener('click',async()=>{if(!currentReview)return;try
 $('replay').addEventListener('timeupdate',drawReview);
 $('dictationEnabled').addEventListener('change',updateDictation);$('retryDictation').addEventListener('click',()=>{$('dictationEnabled').checked=true;updateDictation();});
 $('reviewSignal').addEventListener('change',drawReview);
+$('detailSignal').addEventListener('change',()=>show('centerEyes',$('detailSignal').value.startsWith('iris')));
 $('markEvent').addEventListener('click',markEvent);
-$('neckSize').addEventListener('input',()=>{if(!neckRegion||running||finishing)return;const w=Number($('neckSize').value)/100,h=w*cameraFrame.width/cameraFrame.height;neckRegion={x:neckRegion.x+(neckRegion.w-w)/2,y:neckRegion.y+(neckRegion.h-h)/2,w,h};neckMotion.reset();});
+$('neckSize').addEventListener('input',()=>{if(!neckRegion||running||finishing)return;const w=Number($('neckSize').value)/100,h=w*cameraFrame.width/cameraFrame.height;neckRegion=fitNeckRegion({x:neckRegion.x+(neckRegion.w-w)/2,y:neckRegion.y+(neckRegion.h-h)/2,w,h});neckMotion.reset();});
 $('resetNeck').addEventListener('click',()=>{if(ensureIdle()){neckRegion=null;neckMotion.reset();$('neckStatus').textContent='Region reset below chin.';}});
 $('trackNeck').addEventListener('change',()=>{neckMotion.reset();if(running)running.measurementConfig.neckEnabled=$('trackNeck').checked;});
 $('centerEyes').addEventListener('click',()=>{if(!ensureIdle())return;if(!Number.isFinite(latest?.irisRawX)){notice('Look ahead with both eyes visible to set the center.');return;}eyeCenter={x:latest.irisRawX,y:latest.irisRawY};notice('Eye center set for this preview and its recording.');});
-$('cameraStage').addEventListener('click',event=>{if(!stream || !neckRegion || running || finishing || event.target.closest('button'))return;const r=$('cameraFrame').getBoundingClientRect();neckRegion={...neckRegion,x:(event.clientX-r.left)/r.width-neckRegion.w/2,y:(event.clientY-r.top)/r.height-neckRegion.h/2};neckMotion.reset();$('neckStatus').textContent='Neck region placed · keep it inside the frame.';});
+$('cameraStage').addEventListener('click',event=>{if(!stream || !$('trackNeck').checked || running || finishing || event.target.closest('button'))return;const r=$('cameraFrame').getBoundingClientRect(),w=neckRegion?.w??Number($('neckSize').value)/100,h=neckRegion?.h??w*cameraFrame.width/cameraFrame.height;neckRegion=fitNeckRegion({x:(event.clientX-r.left)/r.width-w/2,y:(event.clientY-r.top)/r.height-h/2,w,h});neckMotion.reset();$('neckStatus').textContent='Neck region placed · measuring';});
 window.addEventListener('resize',()=>{if(currentReview)drawReview();});
 window.addEventListener('beforeunload',e=>{if(running||finishing){e.preventDefault();e.returnValue='';}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&running&&!finishing)finish(false,'Stopped because the recording tab became hidden.');});

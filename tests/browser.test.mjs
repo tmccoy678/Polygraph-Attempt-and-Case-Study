@@ -69,7 +69,7 @@ async function page(run,{microphoneDenied=false,speechAudio=false}={}) {
       const canvas=document.createElement('canvas');canvas.width=640;canvas.height=480;
       window.fixtureAudioTracks=[];
       const context=canvas.getContext('2d');let frame=0,audio;
-      const draw=()=>{context.fillStyle='#182e28';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,80+Math.sin(frame++/10),0,480,600);};
+      const draw=()=>{context.fillStyle='#182e28';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,80+Math.sin(frame++/10),window.fixtureYOffset||0,480,600);if(window.obscureFixtureFace){context.fillRect(0,0,canvas.width,330);context.fillStyle='#e5ddc5';context.fillRect(300+Math.sin(frame/3)*25,330,25,150);}};
       Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async constraints=>{
         if(constraints.audio&&${microphoneDenied})throw new DOMException('Microphone denied for test','NotAllowedError');
         const result=new MediaStream();
@@ -195,6 +195,89 @@ test('selected microphone has a live level, stays single-track, and is locked wh
     assert.ok(saved.session.frames.some(f=>Number.isFinite(f.audio)));
     assert.equal(saved.session.measurementConfig.audio.requestedDeviceId,'airpods-test');
   });
+});
+
+test('placing and enlarging the neck region near a frame edge keeps measurements available',async()=>{
+  await page(async tab=>{
+    await prepare(tab);
+    await tab.evaluate(`(()=>{
+      const select=document.querySelector('#detailSignal');select.value='neck';select.dispatchEvent(new Event('change'));
+      const frame=document.querySelector('#cameraFrame'),r=frame.getBoundingClientRect();
+      frame.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width*.5,clientY:r.top+r.height*.99}));
+    })()`);
+    await delay(250);
+    await until(()=>tab.evaluate("document.querySelector('#detailValue').textContent!=='—'"),'Edge placement silently lost the neck measurement',3000);
+    await tab.evaluate("document.querySelector('#neckSize').value='35';document.querySelector('#neckSize').dispatchEvent(new Event('input'))");
+    await delay(300);
+    assert.match(await tab.evaluate("document.querySelector('#detailValue').textContent"),/^\d+\.\d+$/,'Enlarging the box must keep it inside the frame');
+  });
+});
+
+test('a placed neck region keeps measuring when the face turns out of view',async()=>{
+  await page(async tab=>{
+    await prepare(tab);
+    await tab.evaluate(`(()=>{
+      document.querySelector('#detailSignal').value='neck';
+      const frame=document.querySelector('#cameraFrame'),r=frame.getBoundingClientRect();
+      frame.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width*.5,clientY:r.top+r.height*.85}));
+      window.obscureFixtureFace=true;
+    })()`);
+    await until(()=>tab.evaluate("document.querySelector('#trackingBadge').textContent.startsWith('No face')"),'Fixture face remained visible');
+    await until(()=>tab.evaluate("Number(document.querySelector('#detailValue').textContent)>0"),'Neck motion was incorrectly gated on face detection',2000);
+  });
+});
+
+test('a recording started without a neck region keeps that placement missing',async()=>{
+  await page(async tab=>{
+    await prepare(tab);
+    await tab.evaluate("window.fixtureYOffset=260");await delay(250);
+    await tab.evaluate("document.querySelector('#resetNeck').click()");
+    await until(()=>tab.evaluate("document.querySelector('#trackingBadge').textContent.startsWith('Face tracked') && document.querySelector('#neckStatus').textContent.startsWith('Bring your neck')"),'Fixture did not leave the neck outside the image');
+    await tab.evaluate("document.querySelector('#start').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#liveBadge').classList.contains('hidden')"),'Recording did not start');
+    await tab.evaluate("window.fixtureYOffset=0");await delay(500);
+    await tab.evaluate("document.querySelector('#stop').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Recording did not save');
+    const {session:saved}=await tab.evaluate("(async()=>{const response=await fetch(document.querySelector('#exportSession').href);return response.json();})()");
+    assert.equal(saved.measurementConfig.neckRegion,null);
+    assert.ok(saved.frames.every(f=>f.neck===undefined),'Automatic placement changed during recording without saved region metadata');
+  });
+});
+
+test('lip openings above twenty percent stay visible with headroom in both charts',async()=>{
+  const started=Date.now(),session=await post('/api/sessions',{mode:'check',name:'Large lip opening'});
+  await post(`/api/sessions/${session.id}/finish`,{started,ended:started+4000,frames:Array.from({length:41},(_,i)=>({t:started+i*100,face:true,lipGap:.35})),trials:[],complete:true});
+  await page(async tab=>{
+    await tab.evaluate("[...document.querySelectorAll('.session-item')].find(b=>b.textContent.includes('Large lip opening')).click()");
+    await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Session review did not open');
+    for(const id of ['reviewChart','reviewDetailChart']){
+      const trace=await tab.evaluate(`(()=>{
+        const c=document.getElementById('${id}'),p=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+        let count=0,top=c.height;
+        for(let y=0;y<c.height;y++)for(let x=c.width*.2|0;x<c.width*.8;x++){const i=(y*c.width+x)*4;if(Math.abs(p[i]-170)<4&&Math.abs(p[i+1]-144)<4&&Math.abs(p[i+2]-96)<4){count++;top=Math.min(top,y);}}
+        return {count,top};
+      })()`);
+      assert.ok(trace.count>100 && trace.top>15,`${id} clipped the 35% lip trace: ${JSON.stringify(trace)}`);
+    }
+  });
+});
+
+test('the rolling graph and dictation share elapsed preview time',async()=>{
+  await page(async tab=>{
+    await prepare(tab);
+    // Move the public wall clock forward without waiting through a whole preview window.
+    await tab.evaluate("const now=Date.now;Date.now=()=>now()+30000");
+    await delay(250);
+    assert.match(await tab.evaluate("document.querySelector('#liveChart').getAttribute('aria-label')"),/Time 00:1\d to 00:3\d/);
+    await tab.evaluate("document.querySelector('#recordAudio').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#recordAudio').disabled && document.querySelector('#preview').srcObject.getAudioTracks().length===1"),'Mic missing');
+    await tab.evaluate("document.querySelector('#dictationEnabled').click()");
+    await until(()=>tab.evaluate("document.querySelector('#dictationStatus').textContent.includes('Listening')"),'Dictation missing');
+    await tab.evaluate("window.playSpeechFixture()");
+    await until(()=>tab.evaluate("document.querySelector('#liveTranscript').textContent.includes('green camera')"),'Speech was not transcribed',20000);
+    const stamp=await tab.evaluate("document.querySelector('#liveTranscript .phrase').textContent.slice(0,5)");
+    assert.ok(Number(stamp.slice(0,2))*60+Number(stamp.slice(3))>=30,`Preview transcript reset its clock: ${stamp}`);
+  },{speechAudio:true});
 });
 
 test('local dictation transcribes real streamed speech and saves clickable audio timing',async()=>{
