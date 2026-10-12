@@ -74,7 +74,7 @@ async function page(run,{microphoneDenied=false,speechAudio=false}={}) {
         if(constraints.audio&&${microphoneDenied})throw new DOMException('Microphone denied for test','NotAllowedError');
         const result=new MediaStream();
         if(constraints.video){await image.decode();draw();const interval=setInterval(draw,33);const track=canvas.captureStream(30).getVideoTracks()[0];const stop=track.stop.bind(track);track.stop=()=>{clearInterval(interval);stop();};result.addTrack(track);}
-        if(constraints.audio){audio ||= new AudioContext();await audio.resume();const destination=audio.createMediaStreamDestination();if(${speechAudio}){const bytes=Uint8Array.from(atob('${spoken}'),c=>c.charCodeAt(0));const decoded=await audio.decodeAudioData(bytes.buffer);window.playSpeechFixture=()=>{const source=audio.createBufferSource();source.buffer=decoded;source.connect(destination);source.start();};}else{const oscillator=audio.createOscillator();oscillator.frequency.value=440;oscillator.connect(destination);oscillator.start();}const mic=destination.stream.getAudioTracks()[0];window.fixtureAudioTracks.push(mic);result.addTrack(mic);}
+        if(constraints.audio){audio ||= new AudioContext();await audio.resume();const destination=audio.createMediaStreamDestination();if(${speechAudio}){const bytes=Uint8Array.from(atob('${spoken}'),c=>c.charCodeAt(0));const decoded=await audio.decodeAudioData(bytes.buffer);window.playSpeechFixture=()=>{window.fixtureVoice?.stop();const source=audio.createBufferSource();window.fixtureVoice=source;source.buffer=decoded;source.connect(destination);source.start();};}else{const oscillator=audio.createOscillator();oscillator.frequency.value=440;oscillator.connect(destination);oscillator.start();}const mic=destination.stream.getAudioTracks()[0];window.fixtureAudioTracks.push(mic);result.addTrack(mic);}
         return result;
       }});
       Object.defineProperty(navigator.mediaDevices,'enumerateDevices',{value:async()=>[{kind:'audioinput',deviceId:'mac-test',label:'Mac test mic'},{kind:'audioinput',deviceId:'airpods-test',label:'AirPods test mic'}]});
@@ -208,12 +208,18 @@ test('local dictation transcribes real streamed speech and saves clickable audio
     await until(()=>tab.evaluate("!document.querySelector('#liveBadge').classList.contains('hidden') && document.querySelector('#dictationStatus').textContent.includes('Listening')"),'Recording/dictation did not start');
     await tab.evaluate("window.playSpeechFixture()");
     await until(()=>tab.evaluate("document.querySelector('#liveTranscript').textContent.includes('green camera')"),'Actual speech not transcribed',20000);
+    await tab.evaluate("document.querySelector('#retryDictation').click()");
+    await until(()=>tab.evaluate("document.querySelector('#dictationStatus').textContent.includes('Listening')"),'Dictation restart failed');
+    await tab.evaluate("window.playSpeechFixture()");
+    await until(()=>tab.evaluate("(document.querySelector('#liveTranscript').textContent.match(/green camera/g)||[]).length===2"),'Restart discarded earlier phrases',20000);
     await tab.evaluate("document.querySelector('#stop').click()");
     await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Recording did not save');
     const sessions=await (await fetch(base+'/api/sessions')).json();const {session:s}=await (await fetch(base+'/api/sessions/'+sessions[0].id)).json();
     assert.match(s.transcript.map(p=>p.text).join(' '),/green camera/);
     assert.ok(s.transcript.every(p=>p.start>=s.started && p.end<=s.ended));
     assert.ok(s.transcript.some(p=>p.words.length>2));
+    assert.equal(s.measurementConfig.dictation.length,2);assert.ok(s.measurementConfig.dictation.every(d=>d.samples>0 && Number.isFinite(d.origin)));
+    assert.equal((s.transcript.map(p=>p.text).join(' ').match(/green camera/g)||[]).length,2);
     const time=await tab.evaluate("document.querySelector('#reviewTranscript button').click();document.querySelector('#replay').currentTime");
     assert.ok(Math.abs(time-(s.transcript[0].start-s.started)/1000)<.05);
   },{speechAudio:true});

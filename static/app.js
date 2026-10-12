@@ -316,7 +316,7 @@ async function finish(complete=false, notes='') {
     // On an encoder error, state is already inactive but the final chunk is still queued.
     if (s.recorder.state!=='inactive') s.recorder.stop();
     const closure=closures.sample({t:ended,face:false});if(closure)s.events.push(closure);
-    await dictation.stop();s.transcript=dictation.snapshot(s.started,ended);
+    await dictation.stop();s.transcript=dictation.snapshot(s.started,ended);s.measurementConfig.dictation=dictation.metadata();
     await s.stopped;
     await s.uploads;
     if (s.mode==='guided' && complete) for(let i=0;i<16;i++) actualTrial(s,i);
