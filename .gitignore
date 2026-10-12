@@ -9,3 +9,5 @@ export.zip
 export.xml
 *.webm
 *.mp4
+
+.firecrawl/

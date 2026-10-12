@@ -209,6 +209,14 @@ class Handler(BaseHTTPRequestHandler):
                     if len(frames) > 60000: raise ValueError('Too many samples.')
                     for f in frames:
                         if not body['started'] <= f['t'] <= body['ended']: raise ValueError('Sample outside session.')
+                    transcript = body.get('transcript', [])
+                    if not isinstance(transcript, list) or len(transcript) > 10000: raise ValueError('Invalid transcript.')
+                    for phrase in transcript:
+                        if (not isinstance(phrase, dict) or not isinstance(phrase.get('text'), str)
+                                or len(phrase['text']) > 10000
+                                or not all(isinstance(phrase.get(k), (int, float)) and math.isfinite(phrase[k]) for k in ('start', 'end'))
+                                or not body['started'] <= phrase['start'] <= phrase['end'] <= body['ended']):
+                            raise ValueError('Invalid transcript timing or text.')
                     planned = {t['index']: t for t in s['plannedTrials']}
                     trials = []
                     for actual in body.get('trials', []):
@@ -216,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
                         p.update({k: actual.get(k) for k in ('start', 'cue', 'end', 'answer', 'answerTime')})
                         trials.append(p)
                     s.update({'started': body['started'], 'ended': body['ended'], 'trials': trials,
-                              'frames': frames, 'notes': str(body.get('notes', ''))[:2000],
+                              'frames': frames, 'transcript': transcript, 'events': body.get('events', [])[:10000], 'measurementConfig': body.get('measurementConfig', {}), 'notes': str(body.get('notes', ''))[:2000],
                               'status': 'complete' if len(trials) == len(s['plannedTrials']) and body.get('complete') else 'interrupted'})
                     save_session(s)
                 return self.send_json({'session': s, 'analysis': summarize(s)})

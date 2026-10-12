@@ -72,11 +72,20 @@ async function page(run,{microphoneDenied=false}={}) {
         if(constraints.audio){audio ||= new AudioContext();await audio.resume();const destination=audio.createMediaStreamDestination();const oscillator=audio.createOscillator();oscillator.frequency.value=440;oscillator.connect(destination);oscillator.start();result.addTrack(destination.stream.getAudioTracks()[0]);}
         return result;
       }});
+      Object.defineProperty(navigator.mediaDevices,'enumerateDevices',{value:async()=>[{kind:'audioinput',deviceId:'mac-test',label:'Mac test mic'},{kind:'audioinput',deviceId:'airpods-test',label:'AirPods test mic'}]});
+      class TestSpeech {
+        static async available(){return 'available';}static async install(){return true;}
+        processLocally=false;
+        start(track){if(!this.processLocally||track?.kind!=='audio')throw new Error('Local selected audio required');window.speechFixture=this;queueMicrotask(()=>this.onstart?.());}
+        stop(){queueMicrotask(()=>this.onend?.());}abort(){this.stop();}
+      }
+      TestSpeech.prototype.processLocally=false;window.SpeechRecognition=TestSpeech;
+      window.emitSpeech=(text,final=false)=>{const r=window.speechFixture;if(!r)return false;if(!r.began){r.began=true;r.onspeechstart?.();}const result=[{transcript:text,confidence:.9}];result.isFinal=final;r.onresult?.({resultIndex:0,results:[result]});if(final)r.onspeechend?.();return true;};
       // Hardware fixture control: imitate a source changing resolution after preparation.
       window.resizeFixture=()=>{canvas.width=960;canvas.height=480;draw();};
     })();`});
     await tab.send('Page.navigate',{url:base+'/'});
-    await until(()=>tab.evaluate("!!document.querySelector('#prepare') && !document.querySelector('#prepare').disabled"),'App not ready');
+    await until(()=>tab.evaluate("!!document.querySelector('#dataPath')?.textContent && !document.querySelector('#prepare').disabled"),'App not ready');
     await run(tab);
   } catch(error) {
     console.error('Browser failure state:',await tab.evaluate(`({notice:document.querySelector('#notice')?.textContent,tracking:document.querySelector('#trackingBadge')?.textContent,startDisabled:document.querySelector('#start')?.disabled,replayError:document.querySelector('#replay')?.error?.message,visibility:document.visibilityState})`));
@@ -112,7 +121,8 @@ test('microphone can be enabled after camera preparation and is audible in the s
 test('facial landmarks stay over the displayed face after the camera changes resolution',async()=>{
   await page(async tab=>{
     await prepare(tab);
-    await tab.evaluate('window.resizeFixture()');
+    // This regression isolates the face overlay; the neck box is independently positioned.
+    await tab.evaluate("document.querySelector('#trackNeck').click();window.resizeFixture()");
     await until(()=>tab.evaluate("document.querySelector('#preview').videoWidth===960"),'Fixture resolution did not change');
     await delay(300);
     const error=await tab.evaluate(`(()=>{
@@ -159,5 +169,54 @@ test('a recorder error still saves its final video chunk for playback',async()=>
     const saved=await tab.evaluate("(async()=>{const response=await fetch(document.querySelector('#downloadVideo').href);return {status:response.status,bytes:(await response.arrayBuffer()).byteLength};})()");
     assert.equal(saved.status,200,'Final video chunk must be stored before session completion');
     assert.ok(saved.bytes>1000,'Saved video should contain recorded frames');
+  });
+});
+
+test('live measurements expose small lip gaps, eye coordinates, and a movable neck region',async()=>{
+  await page(async tab=>{
+    await prepare(tab);
+    assert.match(await tab.evaluate("document.querySelector('#lipGapValue')?.textContent||''"),/%/);
+    assert.ok(await tab.evaluate("document.querySelector('#detailSignal option[value=irisX]')"));
+    await tab.evaluate("document.querySelector('#cameraStage').dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:400,clientY:450}))");
+    assert.match(await tab.evaluate("document.querySelector('#neckStatus')?.textContent||''"),/placed/);
+  });
+});
+
+test('selected microphone has a live level, stays single-track, and is locked while recording',async()=>{
+  await page(async tab=>{
+    await prepare(tab);await tab.evaluate("document.querySelector('#recordAudio').click()");
+    await until(()=>tab.evaluate("Number(document.querySelector('#audioMeter')?.value)>.01"),'Audio level missing');
+    await tab.evaluate("const select=document.querySelector('#audioInput');select.value='airpods-test';select.dispatchEvent(new Event('change'))");
+    await until(()=>tab.evaluate("!document.querySelector('#audioInput').disabled"),'Microphone switch stuck');
+    assert.equal(await tab.evaluate("document.querySelector('#preview').srcObject.getAudioTracks().length"),1);
+    await tab.evaluate("document.querySelector('#start').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#liveBadge').classList.contains('hidden')"),'Recording did not start');
+    assert.equal(await tab.evaluate("document.querySelector('#audioInput').disabled"),true);
+    await delay(500);await tab.evaluate("document.querySelector('#stop').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Recording did not save');
+    const sessions=await (await fetch(base+'/api/sessions')).json();const saved=await (await fetch(base+'/api/sessions/'+sessions[0].id)).json();
+    assert.ok(saved.session.frames.some(f=>Number.isFinite(f.audio)));
+    assert.equal(saved.session.measurementConfig.audio.requestedDeviceId,'airpods-test');
+  });
+});
+
+test('local dictation revises a phrase once and saves clickable speech timing with measurements',async()=>{
+  await page(async tab=>{
+    await prepare(tab);assert.ok(await tab.evaluate("!!document.querySelector('#dictationEnabled')"));
+    await tab.evaluate("document.querySelector('#recordAudio').click()");
+    await until(()=>tab.evaluate("document.querySelector('#preview').srcObject.getAudioTracks().length===1 && !document.querySelector('#recordAudio').disabled"),'Mic missing');
+    await tab.evaluate("document.querySelector('#dictationEnabled').click()");
+    await until(()=>tab.evaluate("document.querySelector('#dictationStatus').textContent.includes('Listening')"),'Dictation did not listen');
+    await tab.evaluate("document.querySelector('#start').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#liveBadge').classList.contains('hidden')"),'Recording did not start');
+    await tab.evaluate("window.emitSpeech('hello')");await delay(300);await tab.evaluate("window.emitSpeech('hello signal',true)");
+    assert.match(await tab.evaluate("document.querySelector('#liveTranscript').textContent"),/hello signal/);
+    await delay(300);await tab.evaluate("document.querySelector('#stop').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Recording did not save');
+    const sessions=await (await fetch(base+'/api/sessions')).json();const {session:s}=await (await fetch(base+'/api/sessions/'+sessions[0].id)).json();
+    assert.equal(s.transcript.length,1);assert.equal(s.transcript[0].text,'hello signal');assert.equal(s.transcript[0].final,true);
+    assert.ok(s.transcript[0].start>=s.started && s.transcript[0].end<=s.ended);
+    const time=await tab.evaluate("document.querySelector('#reviewTranscript button').click();document.querySelector('#replay').currentTime");
+    assert.ok(Math.abs(time-(s.transcript[0].start-s.started)/1000)<.05);
   });
 });

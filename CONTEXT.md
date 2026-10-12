@@ -4,7 +4,7 @@ Read this and README.md before changing the existing app. Extend the current imp
 
 ## Current scope
 
-Taylor is exploring differences between instructed truthful and false answers using a Mac camera, optional microphone, and imported Apple Watch SE 3 heart rate. Keep the app local, quick to use, and inexpensive. Current task has no live Watch bridge or breathing/swallowing classifier; synchronized audio supports listening and later analysis.
+Taylor is exploring differences between instructed truthful and false answers using a Mac camera, optional microphone, and imported Apple Watch SE 3 heart rate. Keep the app local, quick to use, and inexpensive. The current app has no live Watch bridge or breathing/swallowing classifier; synchronized audio supports listening and later analysis.
 
 Taylor wants confident, direct research collaboration and concrete findings, without repeated stock caveats. Report uncertainty when it changes an interpretation or next action. Taylor has explicitly consented to using their recordings in this project. Original face/voice recordings remain in the local session store; reusable nonparticipant fixtures belong in tests/fixtures.
 
@@ -24,3 +24,8 @@ Taylor wants confident, direct research collaboration and concrete findings, wit
 - Commands and browser prerequisites are in README.md. Do not put participant recordings, Health exports, or credentials in commits.
 - Local Git baseline before the first review: `603e49d`. The original directory had no repository or issue tracker; the review used the README and Taylor's requests as its spec. Use Git history for later baselines rather than inventing or rebuilding earlier work.
 - Use Taylor's isolated Codex browser according to `~/browser.md`. Keep synthetic tests in separate temporary data directories. Preserve an active real recording when refreshing the app.
+
+
+## October 12 measurement expansion
+
+Read `docs/measurement-spec.md` and `docs/research/README.md` before adding signals. `measurements.mjs` exposes pixel-space geometry and closure events, `audio.mjs` owns audio level, and `dictation.mjs` handles local-only Web Speech. Do not call an iris ring a pupil boundary. Preserve raw ratios, centered and raw iris coordinates, event gaps, microphone metadata and approximate transcript timing. Animal findings inform measurement design, not human thresholds. The pre-expansion review baseline is `a1c25d453d5d9aa7f00b3e7becfa56431ea3ffa1`.

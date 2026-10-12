@@ -8,8 +8,11 @@ import zipfile
 from datetime import datetime
 
 FEATURES = {
-    'blink': 'Eye closure', 'jaw': 'Mouth opening', 'brow': 'Inner brow raise',
+    'blink': 'Eye closure', 'jaw': 'Jaw opening', 'brow': 'Inner brow raise',
     'smile': 'Lip-corner raise', 'motion': 'Image movement',
+    'lipGap': 'Front lip gap / mouth width', 'browOuter': 'Outer brow raise',
+    'browDown': 'Brow lowering', 'eyeWide': 'Eye widening', 'lidTight': 'Lid tightening',
+    'cheek': 'Cheek raise', 'lipPress': 'Lip pressing', 'nose': 'Nose wrinkle',
 }
 
 

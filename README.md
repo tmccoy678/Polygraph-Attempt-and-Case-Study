@@ -28,7 +28,7 @@ Keep the recording tab visible. Switching away stops and saves a partial session
 - Image movement is mean absolute frame difference after correcting overall brightness, on a 32×24 image. It includes camera/background movement and is **not** a breathing measurement.
 - Watch heart rate is imported after recording, **not streamed live**. This does not access raw PPG, continuous ECG, or beat-to-beat HRV. Background heart-rate samples may be too sparse. A real export is needed to establish what Taylor's Watch actually supplies.
 
-These are movement estimates, not certified FACS action-unit coding, emotion labels, or a validated deception detector. There is no lie score or claimed accuracy.
+Measurement definitions, source evidence and implementation limits are in [the research review](docs/research/README.md) and [measurement spec](docs/measurement-spec.md).
 
 ## Guided protocol and comparison
 
@@ -36,7 +36,7 @@ A 45-second neutral baseline is followed by 16 randomized, 30-second trials. The
 
 Each descriptive trial feature is the mean during answer/recovery minus the mean of the preceding neutral window. Trials enter the comparison only when the recorded button response matches the instruction. Camera windows require at least 75% detected samples and minimum sample counts; heart-rate windows require at least two samples before and after. No heart-rate interpolation is used. Face coverage describes sampled frames, not independent tracking accuracy.
 
-The table averages each instruction group and subtracts truthful from false. It has no statistical significance claim. Instructed answers, task difficulty, timing, and speaking can all influence these measurements. Even a difference cannot establish detection of deception. Any later predictive analysis needs a fixed method and a separate held-out session; fitting and reporting accuracy on these same trials would be misleading.
+The table averages each instruction group and subtracts truthful from false. It has no statistical significance claim. Instructed answers, task difficulty, timing, and speaking can all influence these measurements. Any later predictive analysis needs a fixed method and a separate held-out session; fitting and reporting accuracy on these same trials would be misleading.
 
 ## Files and import
 
@@ -54,7 +54,7 @@ Clock correction is explicit, saved in session data, and limited to ±120 second
 ## Implementation and checks
 
 - Python standard library backend; plain JavaScript/CSS UI.
-- Loopback binding, Host/Origin checks and a same-origin request token for mutations; no remote dependencies at runtime.
+- Loopback binding, Host/Origin checks and a same-origin request token for mutations; camera analysis and recognition run locally; optional dictation needs a one-time browser language-pack download.
 - Vendored MediaPipe package/model in `static/vendor`; pinned version and SHA-256 inventory in `manifest.json`; upstream package license included.
 - `python3 -m unittest discover -s tests -v` checks import filtering, timestamps, protocol balance, missing-data handling, and exclusion of nonadherent trials.
 - `node --test tests/browser.test.mjs` checks the rendered overlay after a camera resolution change, optional microphone audio in saved playback, clock-corrected sample counts, and final-chunk preservation after a recorder error. It requires Node 22+ and the isolated Codex browser running on its usual CDP port 9223 (`~/.codex/codex-browser/bin/codex-browser start`). The tests start a temporary local server, use a sample portrait and synthesized tone instead of devices, and clean up their own tabs and files.
@@ -67,3 +67,16 @@ Clock correction is explicit, saved in session data, and limited to ±120 second
 - [Apple HealthKit privacy restrictions](https://developer.apple.com/documentation/HealthKit/protecting-user-privacy). A custom HealthKit integration is not included; its intended use and platform requirements would need assessment separately.
 - [DogFACS: anatomical movement coding](https://animalfacs.github.io/DogFACS/).
 - [National Academies: polygraph evidence and limitations](https://www.nationalacademies.org/read/10420/chapter/10).
+
+
+## Expanded live measurements
+
+- Front lip gap is separate from jaw opening. Its readout is percent of inner mouth width. The primary chart uses ×5 visual gain; saved ratios and the detail chart remain raw.
+- Choose a detail channel for eye-relative iris position, individual brow/lid/cheek/lip/nose channels, neck motion or microphone dBFS. **Center eyes here** sets a neutral reference while retaining uncentered coordinates. Gold rings mark the iris. Iris tracking does not measure pupil diameter.
+- Click the neck in the preview to place the box and use **Size** to adjust it. It stays fixed in image coordinates during a recording. Regional motion includes movement/lighting/clothing artifacts; disable it when obscured. Eye-closure events use provisional .6/.3 thresholds and retain interrupted events as incomplete.
+- Enable audio, select the Mac microphone or connected AirPods, and note placement. Actual acquired track label/settings are saved. The level meter is digital dBFS, not calibrated sound pressure. AirPods can use a fixed left/right microphone outside the ear via Apple's settings; a near-neck placement is an airborne acquisition experiment.
+- **Live dictation** uses local English Web Speech on the selected microphone track. Chrome may first download a language pack. There is no remote fallback. **Try dictation** retries after installation. Text has approximate phrase bounds from browser speech events, not precise word alignment. Interim text updates in place; final and unfinished phrases save with measurements. Click a saved phrase to seek playback; shaded chart regions mark spoken intervals.
+- Mark deliberate swallows, breaths, head movements or microphone-placement changes. These manual labels and automatic eye-closure events appear beside the saved transcript.
+- Run `node --test tests/measurements.test.mjs tests/browser.test.mjs` for the geometry/event and public browser regressions. The speech fixture exercises browser API result semantics; it does not test recognition accuracy. A separate real-engine smoke check is recorded in the review notes.
+
+Research, code and the spec live in the existing private repository. Participant recordings and raw paper captures are excluded from Git.
