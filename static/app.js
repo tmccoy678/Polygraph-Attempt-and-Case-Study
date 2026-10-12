@@ -17,7 +17,7 @@ const detailSignals={jaw:'Jaw opening',lipGap:'Front lip gap',irisX:'Eye directi
 const displayGain={lipGap:5,neck:10,headMotion:10};
 let neckRegion=null, eyeCenter=null, closures=new ClosureEvents(), lastNose=null;
 const neckMotion=new NeckMotion();
-const dictation=new LocalDictation({clock:()=>running?running.started+performance.now()-running.performanceStart:Date.now(),onstatus:text=>$('dictationStatus').textContent=text,onchange:segments=>{const origin=running?.started??segments[0]?.start;const rows=segments.slice(-8);$('liveTranscript').replaceChildren(...rows.map(s=>{const span=document.createElement('span');span.className=s.final?'phrase':'phrase interim';span.textContent=`${clock((s.start-origin)/1000)}  ${s.text}`;return span;}));}});
+const dictation=new LocalDictation({api,clock:()=>running?running.started+performance.now()-running.performanceStart:Date.now(),onstatus:text=>$('dictationStatus').textContent=text,onchange:segments=>{const origin=running?.started??segments[0]?.start;const rows=segments.slice(-8);$('liveTranscript').replaceChildren(...rows.map(s=>{const span=document.createElement('span');span.className=s.final?'phrase':'phrase interim';span.textContent=`${clock((s.start-origin)/1000)}  ${s.text}`;return span;}));}});
 function updateDictation(){const track=stream?.getAudioTracks()[0];if(!$('dictationEnabled').checked||!track){dictation.stop();$('dictationStatus').textContent=track?'Dictation off.':'Enable microphone audio to use dictation.';return;}dictation.start(track);}
 
 for(const id of ['detailSignal','reviewSignal']) for(const [key,label] of Object.entries(detailSignals)) {const option=document.createElement('option');option.value=key;option.textContent=label;$(id).append(option);}
@@ -110,9 +110,10 @@ async function changeMicrophone() {
     const microphone=$('recordAudio').checked?await navigator.mediaDevices.getUserMedia({audio:audioConstraints()}):null;
     if(stream!==previewStream){microphone?.getTracks().forEach(t=>t.stop());return;}
     await dictation.stop();
+    if(stream!==previewStream){microphone?.getTracks().forEach(t=>t.stop());return;}
     for(const track of previewStream.getAudioTracks()){previewStream.removeTrack(track);track.stop();}
     for(const track of microphone?.getAudioTracks()||[])previewStream.addTrack(track);
-    await audioLevel.start(previewStream.getAudioTracks()[0]);await refreshAudioInputs();updateDictation();
+    await audioLevel.start(previewStream.getAudioTracks()[0]);if(stream!==previewStream){audioLevel.stop();return;}await refreshAudioInputs();updateDictation();
   } catch (e) {
     $('recordAudio').checked=Boolean(stream?.getAudioTracks().length);notice(`Microphone could not change: ${e.message}`,true);
     const active=stream?.getAudioTracks()[0]?.getSettings().deviceId;if(active)$('audioInput').value=active;
@@ -176,7 +177,7 @@ function sample(now) {
     const motion = imageMotion(cameraFrame); if (motion !== null) f.motion = Math.round(motion*10000)/10000;
     const neck=neckMotion.sample(cameraFrame,face && $('trackNeck').checked?neckRegion:null,t);if(neck!==null)f.neck=neck;
     const closure=closures.sample(f);if(running && !finishing && closure)running.events.push(closure);
-    const level=audioLevel.read();if(level){f.audio=Math.round(level.db*100)/100;$('audioMeter').value=level.rms;$('audioLevel').textContent=`${level.db.toFixed(0)} dBFS`;}
+    const level=audioLevel.read();if(level){f.audio=Math.round(level.db*100)/100;$('audioMeter').value=level.rms;$('audioLevel').textContent=`${level.db.toFixed(0)} dBFS`;}else{$('audioMeter').value=0;$('audioLevel').textContent='Off';}
     latest = f; live.push(f); live = live.filter(p => t-p.t < 20000);
     if (running && !finishing) running.frames.push(f);
     drawFace(face, video);

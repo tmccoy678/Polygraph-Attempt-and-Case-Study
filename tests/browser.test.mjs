@@ -2,7 +2,7 @@
 // Fake only the browser's hardware boundary; use the real model, app, and HTTP server.
 import assert from 'node:assert/strict';
 import {test, before, after} from 'node:test';
-import {spawn} from 'node:child_process';
+import {spawn,execFileSync} from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,13 +42,16 @@ before(async()=>{
   directory=await fs.mkdtemp(path.join(os.tmpdir(),'signal-tests-'));
   const probe=net.createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));const port=probe.address().port;await new Promise(r=>probe.close(r));
   base=`http://127.0.0.1:${port}`;
-  server=spawn('python3',['server.py','--port',String(port),'--data',directory],{cwd:root,stdio:'ignore'});
+  const python=process.env.SIGNAL_TEST_PYTHON||path.join(root,'.venv/bin/python');
+  const nativeArm=process.platform==='darwin'&&execFileSync('/usr/sbin/sysctl',['-n','hw.optional.arm64'],{encoding:'utf8'}).trim()==='1';
+  server=spawn(nativeArm?'/usr/bin/arch':python,[...(nativeArm?['-arm64',python]:[]),'server.py','--port',String(port),'--data',directory],{cwd:root,stdio:['ignore','ignore','pipe']});
+  server.stderr.on('data',data=>{const message=data.toString();if(message.includes('Traceback')||message.includes('Error'))console.error(message);});
   await until(async()=>{try{return (await fetch(base+'/api/status')).ok;}catch{return false;}},'Test server did not start');
   token=(await(await fetch(base+'/api/config')).json()).token;
 });
 after(async()=>{server?.kill();if(directory)await fs.rm(directory,{recursive:true,force:true});});
 
-async function page(run,{microphoneDenied=false}={}) {
+async function page(run,{microphoneDenied=false,speechAudio=false}={}) {
   const version=await(await fetch('http://127.0.0.1:9223/json/version')).json();
   const browser=await Browser.connect(version.webSocketDebuggerUrl);
   const {targetId}=await browser.send('Target.createTarget',{url:'about:blank',background:true});
@@ -60,27 +63,21 @@ async function page(run,{microphoneDenied=false}={}) {
     await tab.send('Emulation.setFocusEmulationEnabled',{enabled:true});
     await tab.send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
     const fixture=(await fs.readFile(path.join(root,'tests/fixtures/portrait.jpg'))).toString('base64');
+    const spoken=(await fs.readFile(path.join(root,'tests/fixtures/speech.wav'))).toString('base64');
     await tab.send('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
       const image=new Image();image.src='data:image/jpeg;base64,${fixture}';
       const canvas=document.createElement('canvas');canvas.width=640;canvas.height=480;
+      window.fixtureAudioTracks=[];
       const context=canvas.getContext('2d');let frame=0,audio;
       const draw=()=>{context.fillStyle='#182e28';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,80+Math.sin(frame++/10),0,480,600);};
       Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async constraints=>{
         if(constraints.audio&&${microphoneDenied})throw new DOMException('Microphone denied for test','NotAllowedError');
         const result=new MediaStream();
         if(constraints.video){await image.decode();draw();const interval=setInterval(draw,33);const track=canvas.captureStream(30).getVideoTracks()[0];const stop=track.stop.bind(track);track.stop=()=>{clearInterval(interval);stop();};result.addTrack(track);}
-        if(constraints.audio){audio ||= new AudioContext();await audio.resume();const destination=audio.createMediaStreamDestination();const oscillator=audio.createOscillator();oscillator.frequency.value=440;oscillator.connect(destination);oscillator.start();result.addTrack(destination.stream.getAudioTracks()[0]);}
+        if(constraints.audio){audio ||= new AudioContext();await audio.resume();const destination=audio.createMediaStreamDestination();if(${speechAudio}){const bytes=Uint8Array.from(atob('${spoken}'),c=>c.charCodeAt(0));const decoded=await audio.decodeAudioData(bytes.buffer);window.playSpeechFixture=()=>{const source=audio.createBufferSource();source.buffer=decoded;source.connect(destination);source.start();};}else{const oscillator=audio.createOscillator();oscillator.frequency.value=440;oscillator.connect(destination);oscillator.start();}const mic=destination.stream.getAudioTracks()[0];window.fixtureAudioTracks.push(mic);result.addTrack(mic);}
         return result;
       }});
       Object.defineProperty(navigator.mediaDevices,'enumerateDevices',{value:async()=>[{kind:'audioinput',deviceId:'mac-test',label:'Mac test mic'},{kind:'audioinput',deviceId:'airpods-test',label:'AirPods test mic'}]});
-      class TestSpeech {
-        static async available(){return 'available';}static async install(){return true;}
-        processLocally=false;
-        start(track){if(!this.processLocally||track?.kind!=='audio')throw new Error('Local selected audio required');window.speechFixture=this;queueMicrotask(()=>this.onstart?.());}
-        stop(){queueMicrotask(()=>this.onend?.());}abort(){this.stop();}
-      }
-      TestSpeech.prototype.processLocally=false;window.SpeechRecognition=TestSpeech;
-      window.emitSpeech=(text,final=false)=>{const r=window.speechFixture;if(!r)return false;if(!r.began){r.began=true;r.onspeechstart?.();}const result=[{transcript:text,confidence:.9}];result.isFinal=final;r.onresult?.({resultIndex:0,results:[result]});if(final)r.onspeechend?.();return true;};
       // Hardware fixture control: imitate a source changing resolution after preparation.
       window.resizeFixture=()=>{canvas.width=960;canvas.height=480;draw();};
     })();`});
@@ -88,7 +85,7 @@ async function page(run,{microphoneDenied=false}={}) {
     await until(()=>tab.evaluate("!!document.querySelector('#dataPath')?.textContent && !document.querySelector('#prepare').disabled"),'App not ready');
     await run(tab);
   } catch(error) {
-    console.error('Browser failure state:',await tab.evaluate(`({notice:document.querySelector('#notice')?.textContent,tracking:document.querySelector('#trackingBadge')?.textContent,startDisabled:document.querySelector('#start')?.disabled,replayError:document.querySelector('#replay')?.error?.message,visibility:document.visibilityState})`));
+    console.error('Browser failure state:',await tab.evaluate(`({notice:document.querySelector('#notice')?.textContent,tracking:document.querySelector('#trackingBadge')?.textContent,startDisabled:document.querySelector('#start')?.disabled,replayError:document.querySelector('#replay')?.error?.message,visibility:document.visibilityState,dictation:document.querySelector('#dictationStatus')?.textContent})`));
     for(const request of tab.failedRequests)console.error('Request failure:',request,await tab.send('Network.getResponseBody',{requestId:request.id}).catch(()=>({})));
     throw error;
   } finally {await browser.send('Target.closeTarget',{targetId});tab.close();browser.close();}
@@ -200,23 +197,41 @@ test('selected microphone has a live level, stays single-track, and is locked wh
   });
 });
 
-test('local dictation revises a phrase once and saves clickable speech timing with measurements',async()=>{
+test('local dictation transcribes real streamed speech and saves clickable audio timing',async()=>{
   await page(async tab=>{
-    await prepare(tab);assert.ok(await tab.evaluate("!!document.querySelector('#dictationEnabled')"));
+    await prepare(tab);
     await tab.evaluate("document.querySelector('#recordAudio').click()");
     await until(()=>tab.evaluate("document.querySelector('#preview').srcObject.getAudioTracks().length===1 && !document.querySelector('#recordAudio').disabled"),'Mic missing');
     await tab.evaluate("document.querySelector('#dictationEnabled').click()");
     await until(()=>tab.evaluate("document.querySelector('#dictationStatus').textContent.includes('Listening')"),'Dictation did not listen');
     await tab.evaluate("document.querySelector('#start').click()");
-    await until(()=>tab.evaluate("!document.querySelector('#liveBadge').classList.contains('hidden')"),'Recording did not start');
-    await tab.evaluate("window.emitSpeech('hello')");await delay(300);await tab.evaluate("window.emitSpeech('hello signal',true)");
-    assert.match(await tab.evaluate("document.querySelector('#liveTranscript').textContent"),/hello signal/);
-    await delay(300);await tab.evaluate("document.querySelector('#stop').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#liveBadge').classList.contains('hidden') && document.querySelector('#dictationStatus').textContent.includes('Listening')"),'Recording/dictation did not start');
+    await tab.evaluate("window.playSpeechFixture()");
+    await until(()=>tab.evaluate("document.querySelector('#liveTranscript').textContent.includes('green camera')"),'Actual speech not transcribed',20000);
+    await tab.evaluate("document.querySelector('#stop').click()");
     await until(()=>tab.evaluate("!document.querySelector('#reviewView').classList.contains('hidden')"),'Recording did not save');
     const sessions=await (await fetch(base+'/api/sessions')).json();const {session:s}=await (await fetch(base+'/api/sessions/'+sessions[0].id)).json();
-    assert.equal(s.transcript.length,1);assert.equal(s.transcript[0].text,'hello signal');assert.equal(s.transcript[0].final,true);
-    assert.ok(s.transcript[0].start>=s.started && s.transcript[0].end<=s.ended);
+    assert.match(s.transcript.map(p=>p.text).join(' '),/green camera/);
+    assert.ok(s.transcript.every(p=>p.start>=s.started && p.end<=s.ended));
+    assert.ok(s.transcript.some(p=>p.words.length>2));
     const time=await tab.evaluate("document.querySelector('#reviewTranscript button').click();document.querySelector('#replay').currentTime");
     assert.ok(Math.abs(time-(s.transcript[0].start-s.started)/1000)<.05);
+  },{speechAudio:true});
+});
+
+test('camera off during a microphone switch ends every acquired input and clears its level',async()=>{
+  await page(async tab=>{
+    await prepare(tab);await tab.evaluate("document.querySelector('#recordAudio').click()");
+    await until(()=>tab.evaluate("!document.querySelector('#recordAudio').disabled && document.querySelector('#preview').srcObject.getAudioTracks().length===1"),'Mic missing');
+    await tab.evaluate("document.querySelector('#dictationEnabled').click()");
+    await until(()=>tab.evaluate("document.querySelector('#dictationStatus').textContent.includes('Listening')"),'Dictation missing');
+    await tab.send('Network.emulateNetworkConditions',{offline:false,latency:350,downloadThroughput:-1,uploadThroughput:-1});
+    await tab.evaluate("const input=document.querySelector('#audioInput');input.value='airpods-test';input.dispatchEvent(new Event('change'))");
+    await until(()=>tab.evaluate("window.fixtureAudioTracks.length===2"),'Second input was not acquired');
+    await tab.evaluate("document.querySelector('#cameraOff').click()");
+    await until(()=>tab.evaluate("window.fixtureAudioTracks.every(t=>t.readyState==='ended')"),'An input survived camera off');
+    assert.equal(await tab.evaluate("document.querySelector('#preview').srcObject"),null);
+    assert.equal(await tab.evaluate("document.querySelector('#audioLevel').textContent"),'Off');
+    assert.equal(await tab.evaluate("Number(document.querySelector('#audioMeter').value)"),0);
   });
 });

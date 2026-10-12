@@ -1,0 +1,2 @@
+# Last upstream release with a macOS universal2 wheel (Intel and Apple Silicon).
+vosk==0.3.44

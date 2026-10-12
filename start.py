@@ -29,7 +29,11 @@ if __name__ == '__main__':
     parser.add_argument('--no-browser', action='store_true')
     args = parser.parse_args()
     if not ready():
-        child = subprocess.Popen([sys.executable, str(ROOT / 'server.py')], cwd=ROOT,
+        python = ROOT / '.venv' / 'bin' / 'python'
+        command = [str(python) if python.is_file() else sys.executable, str(ROOT / 'server.py')]
+        if sys.platform == 'darwin' and subprocess.check_output(['/usr/sbin/sysctl', '-n', 'hw.optional.arm64'], text=True).strip() == '1':
+            command = ['/usr/bin/arch', '-arm64', *command]
+        child = subprocess.Popen(command, cwd=ROOT,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
         for _ in range(50):

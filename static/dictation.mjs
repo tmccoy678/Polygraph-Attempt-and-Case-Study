@@ -1,51 +1,53 @@
-// Web Speech supplies phrase text and speech events, not word-aligned timestamps.
-// Always request local processing and pass the same selected audio track as recording.
+// PCM sample offsets determine transcript timing; network delivery does not.
 export class LocalDictation {
-  constructor({clock,onchange,onstatus}){this.clock=clock;this.onchange=onchange;this.onstatus=onstatus;this.segments=[];this.generation=0;}
+  constructor({clock,api,onchange,onstatus}){Object.assign(this,{clock,api,onchange,onstatus});this.segments=[];this.generation=0;}
   clear(){this.segments=[];this.onchange(this.segments);}
+  update(state,result){
+    if(this.active!==state || state.origin===undefined)return;
+    this.segments=result.segments.map(s=>({...s,start:state.origin+s.start*1000,end:state.origin+s.end*1000,
+      words:s.words.map(w=>({...w,start:state.origin+w.start*1000,end:state.origin+w.end*1000}))}));
+    this.onchange(this.segments);
+  }
   async start(track){
-    await this.stop();if(!track)return;
-    const generation=++this.generation;this.wanted=true;
-    const S=window.SpeechRecognition||window.webkitSpeechRecognition;
+    const request=++this.generation;
+    await this.closeCurrent();
+    if(request!==this.generation || !track || track.readyState!=='live')return;
+    this.onstatus('Starting local English dictation…');
+    let session;
     try{
-      if(!S || !('processLocally' in S.prototype) || !S.available)throw new Error('Local dictation is unavailable in this browser.');
-      const options={langs:['en-US'],processLocally:true};
-      let availability=await S.available(options);
-      if(availability==='downloadable'||availability==='downloading'){
-        this.onstatus('Downloading the local English language pack…');
-        const installed=await Promise.race([S.install(options),new Promise(resolve=>setTimeout(()=>resolve(false),30000))]);
-        availability=installed?await S.available(options):availability;
-      }
-      if(generation!==this.generation||!this.wanted)return;
-      if(availability!=='available')throw new Error(availability==='unavailable'?'Local English dictation is unavailable.':'Language pack is still installing. Try again shortly.');
-      const listen=()=>{
-        if(generation!==this.generation||!this.wanted||track.readyState!=='live')return;
-        const r=new S();this.recognizer=r;r.lang='en-US';r.processLocally=true;r.continuous=true;r.interimResults=true;
-        const base=this.segments.length;let speechStart=null,speechEnd=null,failed=false;
-        this.ended=new Promise(resolve=>{this.resolveEnd=resolve;});
-        r.onstart=()=>this.onstatus('Listening · local English dictation');
-        r.onspeechstart=()=>{speechStart=this.clock();speechEnd=null;};
-        r.onspeechend=()=>{speechEnd=this.clock();const last=this.segments.at(-1);if(last && this.segments.length>base){last.end=Math.max(last.start,speechEnd);this.onchange(this.segments);}};
-        r.onresult=event=>{
-          const now=this.clock();
-          // Replacement and removal semantics follow SpeechRecognitionResultList.
-          for(let i=event.resultIndex;i<event.results.length;i++){
-            const result=event.results[i],old=this.segments[base+i],previous=this.segments[base+i-1];
-            const start=old?.start??Math.max(speechStart??now,previous?.end??0);
-            this.segments[base+i]={start,end:Math.max(start,speechEnd??now),text:result[0].transcript.trim(),final:result.isFinal,confidence:result[0].confidence,timing:'speech-event-estimate'};
-          }
-          this.segments.length=base+event.results.length;this.onchange(this.segments);
-        };
-        r.onerror=event=>{failed=event.error!=='no-speech';if(failed){this.wanted=false;this.onstatus(`Dictation paused: ${event.error}. Try again.`);}};
-        r.onend=()=>{this.resolveEnd?.();if(this.recognizer===r)this.recognizer=null;if(this.wanted&&!failed&&generation===this.generation)setTimeout(listen,250);};
-        r.start(track);
-      };listen();
-    }catch(error){if(generation===this.generation){this.wanted=false;this.onstatus(error.message);}}
+      session=await this.api('/api/speech',{method:'POST'});
+      if(request!==this.generation || track.readyState!=='live'){await this.api(`/api/speech/${session.id}/finish?seq=0`,{method:'POST'});return;}
+      const context=new AudioContext({sampleRate:16000});
+      const state={context,id:session.id,seq:0,queue:Promise.resolve(),segments:[],request};this.active=state;
+      await context.audioWorklet.addModule('/pcm-worklet.js');
+      if(request!==this.generation || this.active!==state){await this.closeCurrent();return;}
+      const node=new AudioWorkletNode(context,'signal-pcm');state.node=node;
+      state.flushed=new Promise(resolve=>state.resolveFlush=resolve);
+      node.port.onmessage=({data})=>{
+        if(data.flushed){state.resolveFlush();return;}
+        if(state.closed)return;
+        if(state.origin===undefined)state.origin=state.epoch+data.audioTime*1000;
+        const seq=state.seq++;
+        state.queue=state.queue.then(()=>this.api(`/api/speech/${state.id}/audio?seq=${seq}`,{method:'POST',body:data.pcm})).then(result=>this.update(state,result)).catch(error=>{state.error=error;if(this.active===state){this.onstatus(`Dictation paused: ${error.message}`);this.stop();}});
+      };
+      await context.resume();
+      if(request!==this.generation || this.active!==state){await this.closeCurrent();return;}
+      state.epoch=this.clock()-context.currentTime*1000;
+      state.source=context.createMediaStreamSource(new MediaStream([track]));state.source.connect(node);node.connect(context.destination);
+      this.onstatus('Listening · local English dictation');
+    }catch(error){if(request===this.generation)this.onstatus(error.message);await this.closeCurrent();}
   }
-  async stop(){
-    this.wanted=false;this.generation++;
-    const r=this.recognizer;
-    if(r){try{r.stop();}catch{}await Promise.race([this.ended,new Promise(resolve=>setTimeout(resolve,1500))]);if(this.recognizer===r){r.onresult=null;r.onend=null;r.onerror=null;r.onspeechend=null;r.abort();this.recognizer=null;}}
+  stop(){this.generation++;return this.closeCurrent();}
+  closeCurrent(){
+    if(this.closing)return this.closing;
+    const state=this.active;if(!state)return Promise.resolve();
+    this.closing=(async()=>{
+      if(state.node){state.node.port.postMessage('flush');await Promise.race([state.flushed,new Promise(resolve=>setTimeout(resolve,500))]);}
+      state.closed=true;state.source?.disconnect();state.node?.disconnect();await state.context.close();
+      await state.queue;
+      try{const result=await this.api(`/api/speech/${state.id}/finish?seq=${state.seq}`,{method:'POST'});this.update(state,result);}catch(error){if(!state.error)this.onstatus(`Dictation ended: ${error.message}`);}
+      if(this.active===state)this.active=null;
+    })().finally(()=>{this.closing=null;});return this.closing;
   }
-  snapshot(start,end){return this.segments.filter(s=>s.text && s.end>=start && s.start<=end).map(s=>({...s,start:Math.max(start,s.start),end:Math.min(end,s.end)}));}
+  snapshot(start,end){return this.segments.filter(s=>s.text && s.end>=start && s.start<=end).map(s=>({...s,start:Math.max(start,s.start),end:Math.min(end,s.end),words:s.words.filter(w=>w.end>=start && w.start<=end).map(w=>({...w,start:Math.max(start,w.start),end:Math.min(end,w.end)}))}));}
 }

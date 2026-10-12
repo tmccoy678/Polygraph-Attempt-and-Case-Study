@@ -12,6 +12,7 @@ import secrets
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 import zipfile
 import xml.etree.ElementTree as ET
@@ -19,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from datetime import datetime, timezone
+from speech import speech
 from analysis import import_heart_rate, summarize
 
 ROOT = Path(__file__).resolve().parent
@@ -104,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/status':
                 return self.send_json({'app': 'signal-local-prototype', 'version': 1})
             if url.path == '/api/config':
-                return self.send_json({'token': TOKEN, 'dataPath': str(DATA)})
+                return self.send_json({'token': TOKEN, 'dataPath': str(DATA), 'speechReady': speech.available()})
             if url.path == '/api/sessions':
                 items = []
                 for p in DATA.glob('*/session.json'):
@@ -168,6 +170,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'error': 'Local session required.'}, 403)
         url = urlparse(self.path); parts = url.path.strip('/').split('/')
         try:
+            if url.path == '/api/speech':
+                return self.send_json(speech.start())
+            if len(parts) == 4 and parts[:2] == ['api', 'speech'] and parts[3] in ('audio', 'finish'):
+                seq = int(parse_qs(url.query).get('seq', ['-1'])[0])
+                length = int(self.headers.get('Content-Length', '0'))
+                final = parts[3] == 'finish'
+                if not final and (length <= 0 or length > 64000 or length % 2):
+                    raise ValueError('Invalid dictation audio block.')
+                if final and length > 100: raise ValueError('Invalid dictation finish request.')
+                pcm = self.rfile.read(length)
+                if len(pcm) != length: raise ValueError('Incomplete dictation audio block.')
+                return self.send_json(speech.feed(parts[2], b'' if final else pcm, seq, final=final))
             if url.path == '/api/sessions':
                 body = self.body_json()
                 mode = 'guided' if body.get('mode') == 'guided' else 'check'
@@ -255,6 +269,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError, FileNotFoundError, csv.Error, zipfile.BadZipFile, ET.ParseError) as e:
             self.send_json({'error': str(e)[:500]}, 400)
         except Exception:
+            traceback.print_exc()
             self.send_json({'error': 'The local request could not be completed. Your existing saved data has been preserved.'}, 500)
 
 

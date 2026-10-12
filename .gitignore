@@ -11,3 +11,5 @@ export.xml
 *.mp4
 
 .firecrawl/
+.venv/
+models/
