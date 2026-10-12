@@ -4,11 +4,14 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;',
 const clock = seconds => `${String(Math.floor(Math.max(0, seconds) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, seconds)) % 60).padStart(2, '0')}`;
 const colors = {blink:'#b37559', jaw:'#608772', brow:'#837895', heart:'#718eac'};
 const selectedPoints = [1,4,10,33,61,70,105,133,145,152,159,234,263,291,300,334,362,374,386,454];
-let token, stream, landmarker, preparing = false, showMesh = true, running = null, finishing = false;
+let token, stream, landmarker, preparing = false, changingAudio = false, showMesh = true, running = null, finishing = false;
+const microphoneConstraints = {echoCancellation:false,noiseSuppression:false,autoGainControl:false};
 let lastFrameTime = -1, lastDetection = 0, live = [], latest = null, previousPixels = null;
 let currentReview = null, uploadError = null;
 const motionCanvas = document.createElement('canvas'); motionCanvas.width = 32; motionCanvas.height = 24;
 const motionContext = motionCanvas.getContext('2d', {willReadFrequently:true});
+const cameraFrame = $('cameraFrame');
+const frameContext = cameraFrame.getContext('2d');
 
 function notice(message, error = false) {
   $('notice').textContent = message;
@@ -48,10 +51,10 @@ async function listSessions() {
 
 async function prepareCamera() {
   if (preparing || stream) return;
-  preparing = true; notice(''); busy($('prepare'), true, 'Preparing camera…');
+  preparing = true; $('recordAudio').disabled = true; notice(''); busy($('prepare'), true, 'Preparing camera…');
   try {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('This browser needs camera access and MediaRecorder support. Open Signal in the isolated Chrome browser.');
-    stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:960},frameRate:{ideal:30,max:30}},audio:$('recordAudio').checked});
+    stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:960},frameRate:{ideal:30,max:30}},audio:$('recordAudio').checked ? microphoneConstraints : false});
     $('preview').srcObject = stream;
     await $('preview').play();
     if (!landmarker) {
@@ -60,7 +63,7 @@ async function prepareCamera() {
       const vision = await FilesetResolver.forVisionTasks('/vendor/wasm');
       landmarker = await FaceLandmarker.createFromOptions(vision, {
         baseOptions:{modelAssetPath:'/vendor/face_landmarker.task',delegate:'CPU'},
-        runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true,
+        runningMode:'IMAGE',numFaces:1,outputFaceBlendshapes:true,
         minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5,
       });
     }
@@ -68,20 +71,42 @@ async function prepareCamera() {
     $('cameraStage').style.aspectRatio = `${$('preview').videoWidth} / ${$('preview').videoHeight}`;
     show('cameraEmpty', false); show('prepare', false); show('start'); show('cameraOff'); show('trackingBadge');
     $('cameraLabel').textContent = 'PREVIEW · NOT RECORDING'; $('cameraDot').classList.add('on');
-    $('recordAudio').disabled = true;
+    $('microphoneStatus').textContent = stream.getAudioTracks().length ? 'Microphone ready · audio will be recorded.' : 'Microphone off.';
     updateStartLabel(); requestAnimationFrame(sample);
   } catch (e) {
     turnCameraOff(); notice(`Camera setup: ${e.message}`, true);
-  } finally { preparing = false; busy($('prepare'), false, 'Prepare camera ↗'); }
+  } finally { preparing = false; $('recordAudio').disabled = false; busy($('prepare'), false, 'Prepare camera ↗'); }
+}
+async function changeMicrophone() {
+  if (!stream || running || finishing || changingAudio) return;
+  const previewStream = stream;
+  changingAudio = true; $('recordAudio').disabled = true; $('start').disabled = true;
+  try {
+    if ($('recordAudio').checked) {
+      const microphone = await navigator.mediaDevices.getUserMedia({audio:microphoneConstraints});
+      for (const track of microphone.getAudioTracks()) {
+        if (stream === previewStream) previewStream.addTrack(track); else track.stop();
+      }
+    } else {
+      for (const track of previewStream.getAudioTracks()) { previewStream.removeTrack(track); track.stop(); }
+    }
+  } catch (e) {
+    $('recordAudio').checked = false; notice(`Microphone could not start: ${e.message}`, true);
+  } finally {
+    changingAudio = false; $('recordAudio').disabled = false; $('start').disabled = false;
+    $('microphoneStatus').textContent = stream?.getAudioTracks().length ? 'Microphone ready · audio will be recorded.' : 'Microphone off.';
+  }
 }
 function turnCameraOff() {
   if (running || finishing) return;
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   $('preview').srcObject = null;
   $('overlay').getContext('2d').clearRect(0,0,$('overlay').width,$('overlay').height);
+  frameContext.clearRect(0,0,cameraFrame.width,cameraFrame.height);
   show('cameraEmpty'); show('prepare'); show('start', false); show('cameraOff', false); show('trackingBadge', false);
   $('cameraLabel').textContent = 'CAMERA OFF'; $('cameraDot').classList.remove('on');
   $('sampleRate').textContent = 'Camera not started'; $('recordAudio').disabled = false;
+  $('microphoneStatus').textContent = '';
   for (const key of ['blink','jaw','brow']) { $(key+'Value').textContent = '—'; $(key+'Bar').style.width = '0%'; }
 }
 function imageMotion(video) {
@@ -102,7 +127,13 @@ function sample(now) {
   lastDetection = now; lastFrameTime = video.currentTime;
   try {
     const capturedAt = performance.now();
-    const result = landmarker.detectForVideo(video, now);
+    if (cameraFrame.width !== video.videoWidth || cameraFrame.height !== video.videoHeight) {
+      cameraFrame.width = video.videoWidth; cameraFrame.height = video.videoHeight;
+      $('cameraStage').style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+    }
+    // Detect and display the same captured pixels; reacquire the face on every sample.
+    frameContext.drawImage(video,0,0,cameraFrame.width,cameraFrame.height);
+    const result = landmarker.detect(cameraFrame);
     const face = result.faceLandmarks?.[0];
     const scores = Object.fromEntries((result.faceBlendshapes?.[0]?.categories || []).map(c => [c.categoryName,c.score]));
     const t = running ? running.started + capturedAt-running.performanceStart : Date.now();
@@ -114,7 +145,7 @@ function sample(now) {
       f.landmarks = selectedPoints.map(i => [face[i].x,face[i].y,face[i].z].map(v => Math.round(v*10000)/10000));
       for (const k of ['blink','jaw','brow','smile']) f[k] = Math.round(f[k]*10000)/10000;
     }
-    const motion = imageMotion(video); if (motion !== null) f.motion = Math.round(motion*10000)/10000;
+    const motion = imageMotion(cameraFrame); if (motion !== null) f.motion = Math.round(motion*10000)/10000;
     latest = f; live.push(f); live = live.filter(p => t-p.t < 20000);
     if (running && !finishing) running.frames.push(f);
     drawFace(face, video);
@@ -144,16 +175,21 @@ function updateStartLabel() {
 }
 
 async function begin() {
-  if (!stream || running || finishing) return;
+  if (!stream || running || finishing || changingAudio) return;
   if (!latest?.face) { notice('Get your face into the frame before recording. The tracker should say “Face tracked.”'); return; }
-  busy($('start'), true); notice('');
+  busy($('start'), true); $('recordAudio').disabled = true; notice('');
   try {
-    const mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    // This Chrome build advertises AAC support but fails when encoding an audio track.
+    const formats = stream.getAudioTracks().length
+      ? ['video/webm;codecs=vp8,opus','video/webm']
+      : ['video/mp4;codecs=avc1.42E01E','video/mp4','video/webm;codecs=vp8','video/webm'];
+    const mime = formats.find(t => MediaRecorder.isTypeSupported(t));
     if (!mime) throw new Error('This browser has no supported video recording format.');
     const s = await post('/api/sessions', {name:$('sessionName').value.trim() || ($('sessionMode').value === 'guided' ? 'Guided experiment' : 'Signal check'),mode:$('sessionMode').value,mime});
     const recorder = new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:1800000});
     running = {...s,recorder,frames:[],actualTrials:new Map(),started:Date.now(),performanceStart:performance.now(),uploads:Promise.resolve(),sequence:0,acceptAnswers:false};
     uploadError = null; const state = running;
+    state.stopped = new Promise(resolve => recorder.addEventListener('stop',resolve,{once:true}));
     recorder.ondataavailable = event => {
       if (!event.data.size) return;
       const seq = state.sequence++;
@@ -172,7 +208,7 @@ async function begin() {
     $('stop').disabled=false; $('stop').textContent='Stop & save';
     state.timer = setInterval(tick,100); tick();
   } catch (e) { running=null; notice(e.message,true); }
-  finally { busy($('start'),false); }
+  finally { busy($('start'),false); $('recordAudio').disabled = Boolean(running || finishing); }
 }
 function actualTrial(state, index) {
   if (!state.actualTrials.has(index)) {
@@ -237,10 +273,9 @@ async function finish(complete=false, notes='') {
   const ended=s.started+performance.now()-s.performanceStart;
   $('stop').disabled=true; $('stop').textContent='Saving…';
   try {
-    await new Promise(resolve=>{
-      if (s.recorder.state==='inactive') return resolve();
-      s.recorder.onstop=resolve; s.recorder.stop();
-    });
+    // On an encoder error, state is already inactive but the final chunk is still queued.
+    if (s.recorder.state!=='inactive') s.recorder.stop();
+    await s.stopped;
     await s.uploads;
     if (s.mode==='guided' && complete) for(let i=0;i<16;i++) actualTrial(s,i);
     const payload={started:s.started,ended,frames:s.frames.filter(f=>f.t<=ended),
@@ -308,7 +343,8 @@ function renderReview(result) {
   $('reviewTime').textContent=s.status==='complete'?'Saved locally':s.status==='recording'?'Unfinished recording · metadata unavailable':'Stopped early · partial session';
   $('heartOffset').value=s.heartOffsetSeconds||0;
   $('healthFile').disabled=!s.ended;
-  const within=(s.heartRate||[]).filter(h=>h.t>=s.started&&h.t<=s.ended);
+  const offset=(s.heartOffsetSeconds||0)*1000;
+  const within=(s.heartRate||[]).filter(h=>h.t+offset>=s.started&&h.t+offset<=s.ended);
   $('heartImportStatus').textContent=a.heartSamples?`${within.length} samples during the recording · ${a.heartSamples} retained including the two-minute margins. ${within.length<4?'Too sparse for a useful trial comparison.':''}`:'No Watch samples imported yet. The export is processed locally.';
   if(s.mode==='check') $('comparison').innerHTML='<div class="empty-data">This was a signal check. Use the guided experiment to collect labeled trials.</div>';
   else {
@@ -347,6 +383,7 @@ function newSession() {
 $('prepare').addEventListener('click',prepareCamera);$('cameraOff').addEventListener('click',turnCameraOff);
 $('start').addEventListener('click',begin);$('stop').addEventListener('click',()=>finish(false));
 $('sessionMode').addEventListener('change',updateStartLabel);
+$('recordAudio').addEventListener('change',changeMicrophone);
 $('newSession').addEventListener('click',newSession);$('backCapture').addEventListener('click',newSession);
 $('toggleMesh').addEventListener('click',()=>{showMesh=!showMesh;$('toggleMesh').textContent=`Landmarks ${showMesh?'on':'off'}`;$('toggleMesh').setAttribute('aria-pressed',showMesh);});
 for(const id of ['helpButton','watchHelp','importHelp']) $(id).addEventListener('click',()=>$('help').showModal());

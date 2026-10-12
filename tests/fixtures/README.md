@@ -1,0 +1,1 @@
+The public portrait fixture is from https://storage.googleapis.com/mediapipe-assets/portrait.jpg (the White House portrait of Barack Obama). It is used only as a repeatable camera input for browser tests. No participant recordings belong in this directory.

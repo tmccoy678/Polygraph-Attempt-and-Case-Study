@@ -12,7 +12,7 @@ python3 start.py
 
 The launcher starts a Python standard-library server at **http://127.0.0.1:8766/** and opens the isolated Codex browser. There is no account, build step, npm install, cloud inference, or paid API. The server exits at shutdown and is not installed as a login item. For a foreground server you can stop with Control-C, run `python3 server.py`.
 
-1. Press **Prepare camera** and grant browser camera permission. Microphone audio is optional and off initially.
+1. Press **Prepare camera** and grant browser camera permission. Microphone audio is optional and off initially. You can switch it on or off during preview; it locks while recording. The app requests echo cancellation, noise suppression, and automatic gain control off to preserve quiet sounds for inspection.
 2. Confirm that points follow your face and the traces respond to blinking, mouth opening, and brow raising.
 3. Press **Record signal check** for a 30-second recording. Review the saved video and traces.
 4. Wear the Watch, open its Heart Rate app, and try a short recording. Let it sync with iPhone. In iPhone Health, use **profile picture → Export All Health Data**, then AirDrop/save the ZIP on this Mac and import it into that session.
@@ -24,6 +24,7 @@ Keep the recording tab visible. Switching away stops and saves a partial session
 
 - Locally installed MediaPipe FaceLandmarker: 478 visible landmarks and model blendshape estimates. Saved metrics include eye closure, jaw opening, inner brow raise, lip-corner raise, and image movement. A selected 20-point landmark subset is saved with each sample; full 478-point coordinates are displayed but not all persisted.
 - Face sampling targets roughly 15 samples/second. Actual cadence depends on the Mac and browser. No face means missing facial measurements, not zero movement.
+- The preview displays the exact captured frame used for its landmarks. Face detection is reacquired on each sample, and both image and overlay follow camera resolution changes.
 - Image movement is mean absolute frame difference after correcting overall brightness, on a 32×24 image. It includes camera/background movement and is **not** a breathing measurement.
 - Watch heart rate is imported after recording, **not streamed live**. This does not access raw PPG, continuous ECG, or beat-to-beat HRV. Background heart-rate samples may be too sparse. A real export is needed to establish what Taylor's Watch actually supplies.
 
@@ -39,7 +40,7 @@ The table averages each instruction group and subtracts truthful from false. It 
 
 ## Files and import
 
-Recordings are in `sessions/<id>/session.json` and `video.webm` (or `.mp4` depending on browser support). Session directories/files are created with owner-only permissions. These are ordinary local files, not an encrypted database. JSON exports include model estimates, selected landmarks, trial labels, timestamps, and filtered heart rate. Review offers video and filtered CSV downloads.
+Recordings are in `sessions/<id>/session.json` and `video.webm` (or `.mp4` depending on browser support). Audio recordings use WebM/Opus because the installed Chrome build advertises AAC support but fails when encoding microphone audio. Video-only recordings prefer MP4. Session directories/files are created with owner-only permissions. These are ordinary local files, not an encrypted database. JSON exports include model estimates, selected landmarks, trial labels, timestamps, and filtered heart rate. Review offers video and filtered CSV downloads. Recordings and Health exports are excluded from Git.
 
 The importer accepts Apple Health ZIP/XML or CSV. ZIP files are read without extraction. Only Watch heart-rate entries within two minutes of the session are retained; unrelated records and the uploaded archive are not retained by this app. The source export in Downloads or wherever you saved it remains yours. CSV columns: `timestamp,bpm` and optional `source`. Timestamps must include a timezone. CSV device provenance is not independently verified.
 
@@ -56,6 +57,7 @@ Clock correction is explicit, saved in session data, and limited to ±120 second
 - Loopback binding, Host/Origin checks and a same-origin request token for mutations; no remote dependencies at runtime.
 - Vendored MediaPipe package/model in `static/vendor`; pinned version and SHA-256 inventory in `manifest.json`; upstream package license included.
 - `python3 -m unittest discover -s tests -v` checks import filtering, timestamps, protocol balance, missing-data handling, and exclusion of nonadherent trials.
+- `node --test tests/browser.test.mjs` checks the rendered overlay after a camera resolution change, optional microphone audio in saved playback, clock-corrected sample counts, and final-chunk preservation after a recorder error. It requires Node 22+ and the isolated Codex browser running on its usual CDP port 9223 (`~/.codex/codex-browser/bin/codex-browser start`). The tests start a temporary local server, use a sample portrait and synthesized tone instead of devices, and clean up their own tabs and files.
 - Browser QA uses a public MediaPipe sample portrait as a synthetic camera stream and synthetic CSV readings in a separate temporary data directory. It does not establish accuracy or validate Taylor's real camera, microphone, or Watch sampling cadence.
 
 ## Sources

@@ -2,3 +2,10 @@ sessions/
 __pycache__/
 *.pyc
 .DS_Store
+recordings/
+health-exports/
+apple_health_export/
+export.zip
+export.xml
+*.webm
+*.mp4

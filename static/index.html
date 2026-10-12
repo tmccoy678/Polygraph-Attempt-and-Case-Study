@@ -18,7 +18,7 @@
     <div class="capture-grid">
       <div class="camera-card">
         <div class="camera-toolbar"><span><span class="status-dot" id="cameraDot"></span><span id="cameraLabel">CAMERA OFF</span></span><button id="toggleMesh" class="camera-toggle" aria-pressed="true">Landmarks on</button></div>
-        <div class="camera-stage" id="cameraStage"><video id="preview" autoplay playsinline muted></video><canvas id="overlay"></canvas>
+        <div class="camera-stage" id="cameraStage"><video id="preview" autoplay playsinline muted></video><canvas id="cameraFrame"></canvas><canvas id="overlay"></canvas>
           <div class="camera-empty" id="cameraEmpty"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M33 23C14 44 24 75 50 81c26-6 36-37 17-58M33 23c9-10 25-10 34 0M30 42l10-2m20 0 10 2M43 61q7 4 14 0M50 43l-3 11h6"/><circle cx="36" cy="44" r="2"/><circle cx="64" cy="44" r="2"/></svg><h2>A closer look, on your terms.</h2><p>Position your face and shoulders in the frame.<br>Even lighting makes tracking easier.</p></div>
           <div id="liveBadge" class="live-badge hidden"><span></span> REC <b id="elapsed">00:00</b></div>
           <div id="trackingBadge" class="tracking-badge hidden">Waiting for a face</div>
@@ -29,6 +29,7 @@
         <label class="field-label" for="sessionName">Session name</label><input id="sessionName" maxlength="80" placeholder="My first signal check">
         <label class="field-label" for="sessionMode">What would you like to record?</label><select id="sessionMode"><option value="check">Signal check · 30 seconds</option><option value="guided">Guided experiment · 8 min 45 sec</option></select>
         <label class="check-row"><input type="checkbox" id="recordAudio"> Include microphone audio</label>
+        <p class="fine-print" id="microphoneStatus" role="status"></p>
         <div class="watch-note"><span class="watch-icon">◷</span><div><strong>Apple Watch SE 3</strong><p>Open Heart Rate on your Watch. Import its samples after the session.</p><button class="text-button" id="watchHelp">Watch setup & import guide ↗</button></div></div>
         <button id="prepare" class="primary">Prepare camera <span>↗</span></button><button id="start" class="primary hidden">Record signal check <span>●</span></button>
         <p class="fine-print">Nothing is recorded until you press Record.</p>
