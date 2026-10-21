@@ -92,3 +92,9 @@ The [facial-movement psychology review](docs/research/facial-affect-review.md), 
 - Click a spoken phrase to seek and select its approximate time range. Open **Session tools**, refine the bounds, choose a condition/phase and optionally report valence (unpleasant–pleasant) and arousal (calm–activated), separately on 1–9 scales. Defaults remain unrated and unlabeled. These are participant annotations; the app does not assign them from appearance.
 - Save a baseline segment, then explicitly choose it when labeling a response. Every recorded scalar movement/audio channel, including bilateral and raw eye coordinates, receives mean, peak, peak time and valid sample count in backend summaries. Mean differences require at least five valid samples and 75% observed-sample coverage in each window. Missing channels remain missing. Source frames, transcript and media are preserved when annotations change.
 - The selected detail chart shows a concise summary; annotations, full statistics and existing guided comparisons remain available through session export. The research notes include speech/context controls and source-specific limitations.
+
+## License
+
+Original project code and documentation are licensed under the [Apache License, Version 2.0](LICENSE).
+
+Third-party software, models, and test fixtures retain their original terms and notices. See the [vendored MediaPipe license](static/vendor/LICENSE), [vendor manifest](static/vendor/manifest.json), and [fixture provenance](tests/fixtures/README.md).
